@@ -12,6 +12,34 @@
 
 X-Ray gives any Android app a privacy score from 0 to 100, with the advertising kits, trackers and risky permissions inside it. Check about 10,000 apps before you install them, paste a Google Play, APKPure or F-Droid link, or scan the apps on your phone. Updated daily.
 
+### Before you install
+
+- **Search about 10,000 apps:** The 5,000 most popular Google Play apps plus F-Droid, each with a score, the kits found and the permissions.
+- **Paste or share any link:** Google Play, APKPure, APKMirror, F-Droid, Uptodown, Galaxy Store and Aptoide links all work. Share a link to X-Ray straight from the store.
+- **Check apps not in the list:** X-Ray can fetch the app file itself, scan it on your phone and delete it. It asks you the first time.
+- **What the developer says:** The data safety answers from Google Play, shown next to what X-Ray actually found, and better-scoring alternatives.
+
+### On your phone
+
+- **A score for your phone:** One score from all your apps, with the ones pulling it down and how many have adverts or trackers.
+- **Every app ranked:** Sort by risk, filter by adverts, trackers or risky permissions, and show system apps when you want them.
+- **What changed:** When an app updates, see the kits and permissions it gained or lost.
+- **Check an APK file:** Open or share an .apk, .apks, .xapk or .apkm file to X-Ray it before you install it.
+
+### The X-ray
+
+- **A score out of 100:** Points come off for advertising kits, trackers, risky permissions and open parts other apps can start, with every deduction shown.
+- **Real company logos:** Each advertising and tracking kit is shown with its company's logo, what it does and how much of the app's code it takes up.
+- **Plain-English permissions:** What each permission lets the app do, and whether you have allowed it.
+- **Compare, share and edit:** Compare two apps, share a score card picture, save a PDF report, or open the app in APK Editor.
+
+### Kept up to date
+
+- **A signed daily update:** New scores, kits and logos every day from torusapps.com, checked against a digital signature before use.
+- **Wi-Fi only by default:** Choose Wi-Fi only, any connection, or off. Everything already downloaded keeps working offline.
+- **Quiet alerts:** A silent notification when a new app is checked, an update adds trackers, or a watched app's score changes. Off until you allow it.
+- **Home screen widget:** Your phone's score on your home screen.
+
 ## Download the X-Ray APK
 
 - **Official download:** [torusapps.com/xray](https://torusapps.com/xray/), with the app's screens, release notes and privacy X-ray.

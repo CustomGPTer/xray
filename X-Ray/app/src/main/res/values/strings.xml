@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">X-Ray</string>
+    <string name="widget_desc">Your phone\'s privacy score</string>
+</resources>

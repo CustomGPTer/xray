@@ -1,0 +1,10 @@
+{
+  "name": "xray-pack",
+  "private": true,
+  "type": "module",
+  "description": "X-Ray daily pack builder",
+  "dependencies": {
+    "google-play-scraper": "^10.1.4",
+    "sharp": "^0.35.5"
+  }
+}

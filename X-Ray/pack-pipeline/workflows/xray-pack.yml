@@ -1,0 +1,50 @@
+name: X-Ray daily pack
+
+# Builds the signed daily pack the X-Ray app downloads from https://torusapps.com/xray/pack/
+# No secrets are stored: GitHub proves to torusapps.com that this job is calling (OpenID Connect),
+# and the site signs the pack with a key that never leaves Cloudflare.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      budget:
+        description: "Minutes of work (default 40)"
+        required: false
+        default: "40"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: xray-pack
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 58
+    defaults:
+      run:
+        working-directory: xray-pack
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: xray-pack
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install
+        run: |
+          npm install --no-audit --no-fund
+          curl -fsSL -o apkeep https://github.com/EFForg/apkeep/releases/latest/download/apkeep-x86_64-unknown-linux-gnu && chmod +x apkeep || echo "apkeep unavailable today"
+          ls "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+      - name: Build and publish the pack
+        env:
+          BUDGET_MIN: ${{ github.event.inputs.budget || '40' }}
+        run: node build.mjs

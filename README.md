@@ -8,6 +8,29 @@
 
 <p align="center"><img src="screens/xray-1.webp" width="220" alt="X-Ray screen 1"> <img src="screens/xray-2.webp" width="220" alt="X-Ray screen 2"> <img src="screens/xray-3.webp" width="220" alt="X-Ray screen 3"></p>
 
+## Open source
+
+X-Ray is free and open source under the [GNU GPL version 3](LICENSE), with the additional terms in [NOTICE](NOTICE). Anyone can read the code, check what it does and build it themselves.
+
+- **Source code:** the [`X-Ray/`](X-Ray/) folder.
+- **How it is secured:** [SECURITY.md](SECURITY.md) explains what it protects against and how.
+- **Every release is checked:** the [Verify release](../../actions/workflows/verify.yml) workflow builds X-Ray from this code and confirms the published APK matches it file for file (apart from its signature).
+- **Forks are welcome,** but they must keep the credit "Based on X-Ray by Jonathan Jackson – torusapps.com" in their About screen, use their own name and icon, and stay under GPL-3.0.
+- **Questions and ideas:** [Torus Apps community](https://github.com/CustomGPTer/torus-community/discussions).
+
+### Build it yourself
+
+JDK 21 and the Android SDK:
+
+```
+cd X-Ray
+echo "sdk.dir=/path/to/android-sdk" > local.properties
+./gradlew :app:assembleRelease
+python3 ../.github/verify_apk.py X-Ray.apk app/build/outputs/apk/release/app-release-unsigned.apk
+```
+
+Without the signing files the build is left unsigned. The last line compares your build with an APK downloaded from torusapps.com or the Releases page.
+
 ## About X-Ray
 
 X-Ray gives any Android app a privacy score from 0 to 100, with the advertising kits, trackers and risky permissions inside it. Check about 10,000 apps before you install them, paste a Google Play, APKPure or F-Droid link, or scan the apps on your phone. Updated daily.

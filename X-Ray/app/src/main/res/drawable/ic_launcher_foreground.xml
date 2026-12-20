@@ -1,0 +1,44 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- revealed area above the beam: faint lit glass -->
+    <path android:pathData="M42,31 L66,31 Q68,31 68,33 L68,54 L40,54 L40,33 Q40,31 42,31 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="54" android:startY="31" android:endX="54" android:endY="54"
+                android:startColor="#002EE6C5" android:endColor="#552EE6C5" />
+        </aapt:attr>
+    </path>
+    <!-- code nodes found inside -->
+    <path android:strokeColor="#8FF5E3" android:strokeWidth="1.6" android:strokeLineCap="round" android:strokeAlpha="0.9"
+        android:pathData="M47,40 L54,45 L61,38 M54,45 L54,50" />
+    <path android:fillColor="#E8FFFB" android:pathData="M47,40m-2.3,0a2.3,2.3 0,1 1,4.6 0a2.3,2.3 0,1 1,-4.6 0" />
+    <path android:fillColor="#E8FFFB" android:pathData="M54,45m-2.3,0a2.3,2.3 0,1 1,4.6 0a2.3,2.3 0,1 1,-4.6 0" />
+    <path android:fillColor="#FF5D73" android:pathData="M61,38m-2.8,0a2.8,2.8 0,1 1,5.6 0a2.8,2.8 0,1 1,-5.6 0" />
+    <!-- phone outline -->
+    <path android:strokeWidth="3.6" android:strokeLineJoin="round"
+        android:pathData="M45,27 L63,27 Q71,27 71,35 L71,73 Q71,81 63,81 L45,81 Q37,81 37,73 L37,35 Q37,27 45,27 Z">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:type="linear" android:startX="37" android:startY="27" android:endX="71" android:endY="81"
+                android:startColor="#2EE6C5" android:endColor="#8B7CFF" />
+        </aapt:attr>
+    </path>
+    <!-- speaker -->
+    <path android:strokeColor="#2EE6C5" android:strokeWidth="2" android:strokeLineCap="round" android:strokeAlpha="0.7"
+        android:pathData="M51,32 L57,32" />
+    <!-- scan beam glow -->
+    <path android:strokeWidth="9" android:strokeLineCap="round" android:strokeAlpha="0.28"
+        android:pathData="M30,55 L78,55">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:type="linear" android:startX="30" android:startY="55" android:endX="78" android:endY="55"
+                android:startColor="#002EE6C5" android:centerColor="#FF2EE6C5" android:endColor="#002EE6C5" />
+        </aapt:attr>
+    </path>
+    <!-- scan beam core -->
+    <path android:strokeWidth="2.6" android:strokeLineCap="round"
+        android:pathData="M29,55 L79,55">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:type="linear" android:startX="29" android:startY="55" android:endX="79" android:endY="55"
+                android:startColor="#00E8FFFB" android:centerColor="#FFE8FFFB" android:endColor="#00E8FFFB" />
+        </aapt:attr>
+    </path>
+</vector>

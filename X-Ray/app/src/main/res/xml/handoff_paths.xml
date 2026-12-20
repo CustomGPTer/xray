@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Only the one copy being handed to APK Editor is ever shared. -->
+    <cache-path name="handoff" path="handoff/" />
+    <!-- Share cards (a picture of an app's score) the user chooses to send. -->
+    <cache-path name="share" path="share/" />
+</paths>

@@ -11,6 +11,10 @@ on:
         description: Mark as a test build
         type: boolean
         default: false
+      replace:
+        description: Replace the files of a release that already exists
+        type: boolean
+        default: false
 permissions:
   contents: write
 jobs:
@@ -35,6 +39,10 @@ jobs:
           files=$(awk '{print $2}' SHA256SUMS)
           extra=""
           if [ "${{ inputs.prerelease }}" = "true" ]; then extra="--prerelease"; fi
-          gh release create "v${{ inputs.version }}" $files --target main --title "X-Ray ${{ inputs.version }}" --notes-file NOTES.md $extra
+          if [ "${{ inputs.replace }}" = "true" ]; then
+            gh release upload "v${{ inputs.version }}" $files --clobber
+          else
+            gh release create "v${{ inputs.version }}" $files --target main --title "X-Ray ${{ inputs.version }}" --notes-file NOTES.md $extra
+          fi
         env:
           GH_TOKEN: ${{ github.token }}

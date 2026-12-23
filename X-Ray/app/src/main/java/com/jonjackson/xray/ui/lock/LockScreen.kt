@@ -41,7 +41,8 @@ fun LockScreen(activity: MainActivity) {
     fun ask() = activity.authenticate { ok -> if (ok) activity.unlock() }
     LaunchedEffect(Unit) { ask() }
     Box(
-        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(pal.accent.copy(alpha = 0.18f), MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background)))
+        // Opaque: nothing behind the lock shows through.
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).background(Brush.verticalGradient(listOf(pal.accent.copy(alpha = 0.18f), MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background)))
             .clickable(remember { MutableInteractionSource() }, null) {},
         contentAlignment = Alignment.Center,
     ) {

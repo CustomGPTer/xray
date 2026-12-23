@@ -45,19 +45,22 @@ object SecurityReport {
     fun build(r: XrayReport, scan: SdkScan?, now: Long = System.currentTimeMillis()): ReportDoc {
         val e = r.entry
         val score = PrivacyScore.compute(r, scan)
+        // Without a finished code check there is no final score: the report says so and leaves it out.
+        val final = scan != null && scan.complete
         val blocks = ArrayList<Block>()
 
         blocks += Block.Heading("Summary")
         val high = r.perms.count { it.desc.risk == Risk.HIGH }
         val failed = r.flags.filter { !it.passed }
+        if (!final) blocks += Block.Items(listOf(Item("Preliminary report", if (scan == null) "The app's code hadn't been checked for advertising and tracking kits, so there is no privacy score." else "The code check didn't finish (${scan.problem}), so there is no privacy score and kits in the unread code wouldn't be listed.", Level.MEDIUM)))
         blocks += Block.Para(buildString {
-            append("${e.label} scores ${score.score} out of 100 (${score.grade.lowercase()}). ")
+            if (final) append("${e.label} scores ${score.score} out of 100 (${score.grade.lowercase()}). ")
             append("It asks for ${r.perms.size} permission${if (r.perms.size == 1) "" else "s"}, $high of them high risk")
-            if (scan != null) append(", and contains ${scan.ads.size} advertising kit${if (scan.ads.size == 1) "" else "s"} and ${scan.trackers.size} tracker${if (scan.trackers.size == 1) "" else "s"}")
+            if (final) append(", and contains ${scan!!.ads.size} advertising kit${if (scan.ads.size == 1) "" else "s"} and ${scan.trackers.size} tracker${if (scan.trackers.size == 1) "" else "s"}")
             append(". ")
             append(if (failed.isEmpty()) "It passed every security check." else "${failed.size} security check${if (failed.size == 1) "" else "s"} need attention.")
         })
-        if (score.lines.isNotEmpty()) blocks += Block.Items(score.lines.map { (t, pts) -> Item(t, "$pts points", if (pts <= -10) Level.HIGH else if (pts <= -5) Level.MEDIUM else Level.LOW) })
+        if (final && score.lines.isNotEmpty()) blocks += Block.Items(score.lines.map { (t, pts) -> Item(t, "$pts points", if (pts <= -10) Level.HIGH else if (pts <= -5) Level.MEDIUM else Level.LOW) })
 
         blocks += Block.Heading("The app")
         blocks += Block.Facts(listOfNotNull(
@@ -82,6 +85,7 @@ object SecurityReport {
         blocks += Block.Heading("Advertising and tracking")
         when {
             scan == null -> blocks += Block.Para("The app's code wasn't scanned.", muted = true)
+            !scan.complete && scan.hits.isEmpty() -> blocks += Block.Para("The code check didn't finish (${scan.problem}), so this can't say whether kits are present.", muted = true)
             scan.hits.isEmpty() -> blocks += Block.Para("None of the ${com.jonjackson.xray.core.scan.SdkSignatures.all.size} advertising and tracking kits X-Ray knows about were found.")
             else -> blocks += Block.Items(scan.hits.map { h ->
                 Item("${h.sdk.name} (${h.sdk.kind.label.lowercase()})", "${h.sdk.about} ${h.classes} class${if (h.classes == 1) "" else "es"} found.", if (h.sdk.kind.name == "ADS") Level.HIGH else Level.MEDIUM)
@@ -89,10 +93,13 @@ object SecurityReport {
         }
 
         val open = r.components.filter { it.openToOtherApps && it.type != ComponentType.ACTIVITY }
+        val off = r.components.count { !it.enabled }
         blocks += Block.Heading("Parts other apps can start")
-        blocks += Block.Para("${r.components.size} components: " + ComponentType.entries.joinToString(", ") { t -> "${r.components.count { it.type == t }} ${t.label.lowercase()}" } + ".")
-        if (open.isEmpty()) blocks += Block.Para("No background parts are open to every app without a permission.", muted = true)
-        else blocks += Block.Items(open.take(60).map { Item(it.name.substringAfterLast('.'), "${it.type.label.removeSuffix("s")} · ${it.name}", Level.LOW) })
+        blocks += Block.Para("${r.components.size} components: " + ComponentType.entries.joinToString(", ") { t -> "${r.components.count { it.type == t }} ${t.label.lowercase()}" } + "." +
+            if (off > 0) " $off of them switched off, which don't count." else "")
+        // Every open part is listed; the PDF runs onto as many pages as it needs.
+        if (open.isEmpty()) blocks += Block.Para("No active background parts are open to every app without a permission.", muted = true)
+        else blocks += Block.Items(open.map { Item(it.name.substringAfterLast('.'), "${it.type.label.removeSuffix("s")}${if (it.type == ComponentType.PROVIDER) " (${it.access})" else ""} · ${it.name}", Level.LOW) })
 
         blocks += Block.Heading("Signature")
         if (r.certs.isEmpty()) blocks += Block.Para("No signing certificate found.", muted = true)
@@ -115,8 +122,12 @@ object SecurityReport {
             "The score is a quick guide, not a verdict: an app can need a high-risk permission for a good reason. " +
             "Advertising and tracking kits are found by matching known code names; a kit whose names were scrambled may not be found.", muted = true)
 
-        return ReportDoc("Security report", "${e.label} ${e.versionName}", score.score, score.grade, day.format(Date(now)), blocks)
+        return ReportDoc(if (final) "Security report" else "Preliminary security report", "${e.label} ${e.versionName}", if (final) score.score else null, if (final) score.grade else null, day.format(Date(now)), blocks)
     }
+
+    /** Shortens [text] with an ellipsis so it fits [width] in paint [p]. */
+    internal fun fit(text: String, p: Paint, width: Float): String =
+        if (p.measureText(text) <= width) text else android.text.TextUtils.ellipsize(text, TextPaint(p), width, android.text.TextUtils.TruncateAt.END).toString()
 
     fun human(b: Long): String = when {
         b >= 1L shl 30 -> "%.2f GB".format(b / 1073741824.0)
@@ -146,8 +157,9 @@ object SecurityReport {
         fun footer() {
             val p = tp(8f, muted)
             c.drawLine(M, H - 34f, W - M, H - 34f, Paint().apply { color = line; strokeWidth = 0.8f })
-            c.drawText("${doc.subtitle} · ${doc.title} · ${doc.generated}", M, H - 22f, p)
-            val n = "Page $pageNo"; c.drawText(n, W - M - p.measureText(n), H - 22f, p)
+            val n = "Page $pageNo"; val nw = p.measureText(n)
+            c.drawText(fit("${doc.subtitle} · ${doc.title} · ${doc.generated}", p, W - 2 * M - nw - 12f), M, H - 22f, p)
+            c.drawText(n, W - M - nw, H - 22f, p)
         }
         fun newPage() {
             if (pageNo > 0) { footer(); pdf.finishPage(page) }
@@ -156,7 +168,7 @@ object SecurityReport {
             c = page.canvas
             y = M
             if (pageNo > 1) {
-                c.drawText(doc.subtitle, M, y + 8f, tp(9f, muted, bold = true)); y += 22f
+                val hp = tp(9f, muted, bold = true); c.drawText(fit(doc.subtitle, hp, W - 2 * M), M, y + 8f, hp); y += 22f
             }
         }
         fun ensure(h: Float) { if (y + h > H - 50f) newPage() }
@@ -166,9 +178,13 @@ object SecurityReport {
         c.drawRoundRect(RectF(M, y, W - M, y + 112f), 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(10, 16, 32) })
         icon?.let { c.drawBitmap(it, null, RectF(M + 18f, y + 22f, M + 86f, y + 90f), Paint(Paint.FILTER_BITMAP_FLAG)) }
         val tx = M + if (icon != null) 102f else 20f
-        c.drawText(doc.title.uppercase(), tx, y + 36f, tp(9f, Color.rgb(46, 230, 197), bold = true).apply { letterSpacing = 0.15f })
-        c.drawText(doc.subtitle, tx, y + 62f, tp(20f, Color.WHITE, bold = true))
-        c.drawText(doc.generated, tx, y + 82f, tp(9f, Color.rgb(170, 180, 205)))
+        // The heading is measured against the room left before the score ring, and shortened if needed.
+        val room = (if (doc.score != null) W - M - 58f - 34f - 16f else W - M - 20f) - tx
+        c.drawText(fit(doc.title.uppercase(), tp(9f, Color.rgb(46, 230, 197), bold = true).apply { letterSpacing = 0.15f }, room), tx, y + 36f, tp(9f, Color.rgb(46, 230, 197), bold = true).apply { letterSpacing = 0.15f })
+        val big = tp(20f, Color.WHITE, bold = true)
+        if (big.measureText(doc.subtitle) > room) big.textSize = maxOf(14f, 20f * room / big.measureText(doc.subtitle))
+        c.drawText(fit(doc.subtitle, big, room), tx, y + 62f, big)
+        c.drawText(fit(doc.generated, tp(9f, Color.rgb(170, 180, 205)), room), tx, y + 82f, tp(9f, Color.rgb(170, 180, 205)))
         doc.score?.let { s ->
             val cx = W - M - 58f; val cy = y + 56f
             val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 7f; strokeCap = Paint.Cap.ROUND }

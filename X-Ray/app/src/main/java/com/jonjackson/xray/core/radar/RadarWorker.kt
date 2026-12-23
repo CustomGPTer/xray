@@ -20,7 +20,8 @@ class RadarWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
     override suspend fun doWork(): Result {
         val app = applicationContext as XrayApp
         val s = app.settings.flow.first()
-        val changes = runCatching { Radar(app).check() }.getOrDefault(emptyList())
+        // With background scanning off, apps are only read when the user opens them.
+        val changes = if (!s.scanInBackground) emptyList() else runCatching { Radar(app).check() }.getOrDefault(emptyList())
         Alerts.forChanges(app, changes, s.notifyNew, s.notifyChanges)
         ScoreWidget.refreshFromCache(app)
         return Result.success()

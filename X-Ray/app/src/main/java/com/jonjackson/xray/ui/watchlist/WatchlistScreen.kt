@@ -3,6 +3,9 @@
 // Forks must keep the torusapps.com credit. See NOTICE.
 package com.jonjackson.xray.ui.watchlist
 
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.rounded.BookmarkRemove
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +58,7 @@ import com.jonjackson.xray.ui.theme.LocalPalette
 @Composable
 fun WatchlistScreen(vm: MainViewModel, onOpen: (String) -> Unit, onCompare: (String, String) -> Unit, onSearch: () -> Unit) {
     val app = LocalApp.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val pal = LocalPalette.current
     val settings = LocalSettings.current
     val status by app.pack.status.collectAsStateWithLifecycle()
@@ -103,6 +107,10 @@ fun WatchlistScreen(vm: MainViewModel, onOpen: (String) -> Unit, onCompare: (Str
                                 if (picked.size == 2) { onCompare(picked[0], picked[1]); picking = false; picked = emptyList() }
                             }
                         }
+                    }
+                    // Removing is always right here, whether or not the app is installed (an installed app opens its X-ray, which has no watch control).
+                    if (!picking) IconButton(onClick = { scope.launch { app.settings.toggleWatch(pkg) } }) {
+                        Icon(Icons.Rounded.BookmarkRemove, "Stop watching ${r?.name ?: pkg}", tint = pal.muted)
                     }
                 }
             }

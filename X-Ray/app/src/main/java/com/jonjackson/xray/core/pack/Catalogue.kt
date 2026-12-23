@@ -40,11 +40,12 @@ data class CatEntry(
 class Catalogue(private val store: PackStore) {
     @Volatile private var names: List<NameRow>? = null
     @Volatile private var namesFile: String? = null
-    private val shards = object : LinkedHashMap<Int, Map<String, CatEntry>>(8, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<Int, Map<String, CatEntry>>) = size > 6
+    // Cached by the pack file's own name (which changes with its contents), so a new pack never serves old data.
+    private val shards = object : LinkedHashMap<String, Map<String, CatEntry>>(8, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Map<String, CatEntry>>) = size > 6
     }
-    private val iconBundles = object : LinkedHashMap<Int, ByteArray>(8, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<Int, ByteArray>) = size > 4
+    private val iconBundles = object : LinkedHashMap<String, ByteArray>(8, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, ByteArray>) = size > 4
     }
 
     val available: Boolean get() = store.index()?.optJSONObject("names") != null
@@ -53,13 +54,13 @@ class Catalogue(private val store: PackStore) {
         val idx = store.index() ?: return@withContext emptyList()
         val f = idx.optJSONObject("names")?.getString("file") ?: return@withContext emptyList()
         names?.takeIf { namesFile == f }?.let { return@withContext it }
-        val a = JSONArray(store.gunzip(File(store.dir, f)))
+        // A missing or damaged file gives no results rather than a crash; the next update downloads it again.
+        val a = runCatching { JSONArray(store.gunzip(File(store.dir, f))) }.getOrElse { return@withContext emptyList() }
         val list = (0 until a.length()).map { i ->
             val r = a.getJSONArray(i)
             NameRow(r.getString(0), r.getString(1), r.optString(2), r.optInt(3, -1).takeIf { it >= 0 }, r.optLong(4), r.optInt(5),
                 r.optString(6, ""), r.optInt(7, 0) == 1)
         }
-        synchronized(shards) { shards.clear() }
         names = list; namesFile = f
         list
     }
@@ -88,11 +89,11 @@ class Catalogue(private val store: PackStore) {
     suspend fun entry(pkg: String): CatEntry? = withContext(Dispatchers.IO) {
         val idx = store.index() ?: return@withContext null
         val b = bucketOf(pkg, idx.optInt("buckets", 64))
-        val map = synchronized(shards) { shards[b] } ?: run {
-            val f = idx.getJSONArray("shards").let { a -> (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.getInt("b") == b } } ?: return@withContext null
-            val a = JSONArray(store.gunzip(File(store.dir, f.getString("file"))))
-            val m = (0 until a.length()).associate { i -> parse(a.getJSONObject(i)).let { it.pkg to it } }
-            synchronized(shards) { shards[b] = m }; m
+        val f = idx.optJSONArray("shards")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.getInt("b") == b } }?.getString("file") ?: return@withContext null
+        val map = synchronized(shards) { shards[f] } ?: run {
+            val a = runCatching { JSONArray(store.gunzip(File(store.dir, f))) }.getOrElse { return@withContext null }
+            val m = (0 until a.length()).mapNotNull { i -> runCatching { parse(a.getJSONObject(i)) }.getOrNull() }.associateBy { it.pkg }
+            synchronized(shards) { shards[f] = m }; m
         }
         map[pkg]
     }
@@ -100,11 +101,11 @@ class Catalogue(private val store: PackStore) {
     suspend fun icon(pkg: String): ImageBitmap? = withContext(Dispatchers.IO) {
         val idx = store.index() ?: return@withContext null
         val b = bucketOf(pkg, idx.optInt("buckets", 64))
-        val bytes = synchronized(iconBundles) { iconBundles[b] } ?: run {
-            val f = idx.optJSONArray("icons")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.getInt("b") == b } } ?: return@withContext null
-            File(store.dir, f.getString("file")).takeIf { it.exists() }?.readBytes()?.also { synchronized(iconBundles) { iconBundles[b] = it } } ?: return@withContext null
+        val f = idx.optJSONArray("icons")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.getInt("b") == b } }?.getString("file") ?: return@withContext null
+        val bytes = synchronized(iconBundles) { iconBundles[f] } ?: run {
+            runCatching { File(store.dir, f).takeIf { it.exists() }?.readBytes() }.getOrNull()?.also { synchronized(iconBundles) { iconBundles[f] = it } } ?: return@withContext null
         }
-        Bundles.one(bytes, pkg)?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
+        runCatching { Bundles.one(bytes, pkg) }.getOrNull()?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
     }
 
     /** Better-scoring apps that do the same job, popular ones first. */

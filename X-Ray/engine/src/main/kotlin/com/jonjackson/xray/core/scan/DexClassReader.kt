@@ -64,13 +64,13 @@ object DexClassReader {
     }
 
     /** Iterates every classes*.dex entry in an APK. */
-    fun forEachDex(apk: File, block: (name: String, bytes: ByteArray) -> Unit) {
+    fun forEachDex(apk: File, onSkip: (name: String) -> Unit = {}, block: (name: String, bytes: ByteArray) -> Unit) {
         ZipFile(apk).use { z ->
             val entries = z.entries().toList()
                 .filter { !it.isDirectory && it.name.matches(Regex("classes\\d*\\.dex")) }
                 .sortedBy { it.name.length * 1000 + it.name.hashCode() % 1000 }
             for (e in entries) {
-                if (e.size > 160L * 1024 * 1024) continue
+                if (e.size > 160L * 1024 * 1024) { onSkip(e.name); continue }  // reported, never silently left out
                 val bytes = z.getInputStream(e).use { it.readBytes() }
                 block(e.name, bytes)
             }

@@ -21,7 +21,9 @@ import com.jonjackson.xray.R
 object Alerts {
     private const val CHANNEL = "radar"
 
-    fun allowed(ctx: Context) = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    /** True only when notifications can actually appear: the permission and the app's notification switch (any Android version). */
+    fun allowed(ctx: Context) = (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
+        NotificationManagerCompat.from(ctx).areNotificationsEnabled()
 
     private fun channel(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)

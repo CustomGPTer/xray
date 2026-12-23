@@ -3,6 +3,9 @@
 // Forks must keep the torusapps.com credit. See NOTICE.
 package com.jonjackson.xray.ui.components
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -98,7 +101,7 @@ fun HelpSheetHost(controller: HelpController) {
     val scope = rememberCoroutineScope()
     val pal = LocalPalette.current
     ModalBottomSheet(onDismissRequest = { controller.current = null }, sheetState = state, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 28.dp).navigationBarsPadding()) {
+        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp).navigationBarsPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(36.dp).background(pal.accent.copy(alpha = 0.14f), CircleShape), contentAlignment = Alignment.Center) {
                     Icon(Icons.AutoMirrored.Rounded.HelpOutline, null, tint = pal.accent, modifier = Modifier.size(20.dp))
@@ -135,14 +138,17 @@ fun HelpButton(hint: Hint, modifier: Modifier = Modifier) {
     }
 }
 
-/** A dismissible tip card. Hidden once dismissed or when hints are switched off in Settings. */
+/**
+ * A tip card. Ordinary tips can be dismissed and are hidden when hints are switched off in Settings.
+ * Warnings ([warning]) always stay, whatever the hints setting, as Settings promises.
+ */
 @Composable
 fun TipCard(hint: Hint, modifier: Modifier = Modifier, warning: Boolean = false) {
     val settings = LocalSettings.current
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val pal = LocalPalette.current
-    val visible = settings.showHints && hint.id !in settings.dismissedHints
+    val visible = warning || (settings.showHints && hint.id !in settings.dismissedHints)
     val tint = if (warning) pal.medium else pal.accent
     AnimatedVisibility(visible, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically(), modifier = modifier) {
         Row(
@@ -151,16 +157,16 @@ fun TipCard(hint: Hint, modifier: Modifier = Modifier, warning: Boolean = false)
                 .border(1.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
                 .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
         ) {
-            Icon(Icons.Rounded.Lightbulb, null, tint = tint, modifier = Modifier.padding(top = 2.dp).size(18.dp))
+            Icon(Icons.Rounded.Lightbulb, null, tint = readableOn(tint, tint.copy(alpha = 0.14f).compositeOver(MaterialTheme.colorScheme.surface), 3f), modifier = Modifier.padding(top = 2.dp).size(18.dp))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(hint.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(2.dp))
                 Text(hint.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton(onClick = { scope.launch { app.settings.dismissHint(hint.id) } }, modifier = Modifier.size(32.dp)) {
+            if (!warning) IconButton(onClick = { scope.launch { app.settings.dismissHint(hint.id) } }, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.Close, "Dismiss tip", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            } else Spacer(Modifier.width(10.dp))
         }
     }
 }
@@ -203,8 +209,24 @@ fun SectionTitle(title: String, hint: Hint? = null, icon: ImageVector? = null, t
     }
 }
 
+/**
+ * [fg] darkened (light backgrounds) or lightened (dark backgrounds) just enough to reach [ratio] contrast
+ * against [bg]. Small 11 sp labels need 4.5 to 1.
+ */
+fun readableOn(fg: Color, bg: Color, ratio: Float = 4.5f): Color {
+    fun contrast(a: Color, b: Color): Float { val la = a.luminance() + 0.05f; val lb = b.luminance() + 0.05f; return maxOf(la, lb) / minOf(la, lb) }
+    if (contrast(fg, bg) >= ratio) return fg
+    val toward = if (bg.luminance() > 0.4f) Color.Black else Color.White
+    var t = 0f; var c = fg
+    while (t < 1f && contrast(c, bg) < ratio) { t += 0.05f; c = androidx.compose.ui.graphics.lerp(fg, toward, t) }
+    return c
+}
+
 @Composable
 fun Pill(text: String, color: Color, modifier: Modifier = Modifier, icon: ImageVector? = null, filled: Boolean = false) {
+    // The label colour is checked against the tinted background it actually sits on, in light and dark themes.
+    val behind = color.copy(alpha = 0.13f).compositeOver(MaterialTheme.colorScheme.surfaceContainer)
+    val ink = if (filled) (if (color.luminance() > 0.35f) Color.Black else Color.White) else readableOn(color, behind)
     Row(
         modifier
             .clip(RoundedCornerShape(50))
@@ -212,8 +234,8 @@ fun Pill(text: String, color: Color, modifier: Modifier = Modifier, icon: ImageV
             .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) { Icon(icon, null, tint = if (filled) Color.Black else color, modifier = Modifier.size(12.dp)); Spacer(Modifier.width(4.dp)) }
-        Text(text, color = if (filled) Color.Black else color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (icon != null) { Icon(icon, null, tint = ink, modifier = Modifier.size(12.dp)); Spacer(Modifier.width(4.dp)) }
+        Text(text, color = ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -226,7 +248,7 @@ fun Palette.forScore(s: Int): Color = when { s >= 90 -> ok; s >= 70 -> accent; s
 fun ScoreRing(score: Int?, size: Dp = 38.dp, stroke: Dp = 3.5.dp, showText: Boolean = true) {
     val pal = LocalPalette.current
     val anim = remember { Animatable(0f) }
-    LaunchedEffect(score) { if (score != null) anim.animateTo(score / 100f, tween(900, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(score) { if (score != null) { anim.animateTo(score / 100f, tween(900, easing = FastOutSlowInEasing)); anim.snapTo(score / 100f) } }
     val color = if (score == null) pal.muted else pal.forScore(score)
     val track = MaterialTheme.colorScheme.outlineVariant
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {

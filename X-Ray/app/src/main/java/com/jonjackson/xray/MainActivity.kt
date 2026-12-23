@@ -38,6 +38,8 @@ class MainActivity : ComponentActivity() {
     /** Called by the UI whenever the lock setting changes. */
     fun applyLock(enabled: Boolean, afterSeconds: Int) {
         lockOn = enabled; lockAfterMs = afterSeconds * 1000L
+        // Mirrored to plain preferences so the next start can lock before the first frame is drawn.
+        getSharedPreferences(LOCK_PREFS, MODE_PRIVATE).edit().putBoolean("on", enabled).putInt("after", afterSeconds).apply()
         if (enabled) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (enabled && !app.unlocked) locked.value = true
@@ -75,6 +77,14 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Locked and hidden from screenshots and the recents preview from the very first frame.
+        getSharedPreferences(LOCK_PREFS, MODE_PRIVATE).let { p ->
+            if (p.getBoolean("on", false)) {
+                lockOn = true; lockAfterMs = p.getInt("after", 0) * 1000L
+                window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+                if (!app.unlocked) locked.value = true
+            }
+        }
         if (savedInstanceState == null) { incoming.value = intent.fileUri(); incomingText.value = intent.sharedText(); openApp.value = intent.getStringExtra(EXTRA_OPEN) }
         setContent { Root(this) }
     }
@@ -94,7 +104,15 @@ class MainActivity : ComponentActivity() {
 
     private fun Intent.sharedText(): String? = if (action == Intent.ACTION_SEND && type == "text/plain") getStringExtra(Intent.EXTRA_TEXT) else null
 
-    companion object { const val EXTRA_OPEN = "open_app" }
+    override fun onResume() {
+        super.onResume()
+        resumed.value = resumed.value + 1
+    }
+
+    /** Goes up each time X-Ray comes back on screen, so lists and settings can refresh. */
+    val resumed = mutableStateOf(0)
+
+    companion object { const val EXTRA_OPEN = "open_app"; private const val LOCK_PREFS = "lock" }
 
     private fun Intent.fileUri(): Uri? = when (action) {
         Intent.ACTION_VIEW -> data

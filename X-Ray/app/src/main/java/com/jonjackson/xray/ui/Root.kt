@@ -3,6 +3,11 @@
 // Forks must keep the torusapps.com credit. See NOTICE.
 package com.jonjackson.xray.ui
 
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.statusBarsPadding
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -100,6 +105,7 @@ fun Root(activity: MainActivity) {
     val dark = when (settings.theme) { ThemeMode.LIGHT -> false; ThemeMode.SYSTEM -> systemDark; else -> true }
     LaunchedEffect(dark) { activity.applyBars(dark) }
     val help = remember { HelpController() }
+    val locked by activity.locked
 
     XrayTheme(settings.theme, settings.accent, settings.materialYou, systemDark) {
         CompositionLocalProvider(LocalApp provides app, LocalSettings provides settings, LocalHelp provides help) {
@@ -113,12 +119,14 @@ fun Root(activity: MainActivity) {
                     if (showOpening) OpeningScreen { app.openingPlayed = true; opening = false }
                     else {
                         LaunchedEffect(Unit) { app.openingPlayed = true }
-                        Shell(activity)
+                        // While locked the app itself (and any sheet or dialog it has open, which draw in their own
+                        // windows above everything) is taken off screen; its place in the app is kept for unlocking.
+                        val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                        if (!locked) holder.SaveableStateProvider("shell") { Shell(activity) }
                     }
                 }
-                HelpSheetHost(help)
+                if (!locked) HelpSheetHost(help)
                 LaunchedEffect(settings.appLock, settings.lockAfter) { activity.applyLock(settings.appLock, settings.lockAfter) }
-                val locked by activity.locked
                 if (locked) com.jonjackson.xray.ui.lock.LockScreen(activity)
             }
         }
@@ -146,7 +154,7 @@ private fun Shell(activity: MainActivity) {
     val allApps by vm.apps.collectAsStateWithLifecycle()
     val recentFiles by vm.recent.collectAsStateWithLifecycle()
     fun resolveXray(k: String): XrayTarget? = xrayObj?.takeIf { it.key == k } ?: when {
-        k.startsWith("file:") -> recentFiles.firstOrNull { it.id == k.removePrefix("file:") }?.let { XrayTarget.Archive(it) }
+        k.startsWith("file:") -> (recentFiles.firstOrNull { it.id == k.removePrefix("file:") } ?: app.files.fetchedItem(k.removePrefix("file:")))?.let { XrayTarget.Archive(it) }
         else -> allApps?.firstOrNull { it.packageName == k }?.let { XrayTarget.Installed(it) }
     }
     fun openXray(t: XrayTarget) { xrayObj = t; push(t.key) }
@@ -168,6 +176,10 @@ private fun Shell(activity: MainActivity) {
         }
     }
 
+    // Back on screen: pick up installs, removals and updates made while X-Ray was away.
+    val resumed by activity.resumed
+    LaunchedEffect(resumed) { if (resumed > 1) vm.refreshOnResume() }
+
     val incoming by activity.incoming
     LaunchedEffect(incoming) { incoming?.let { activity.incoming.value = null; importUri(it) } }
     val incomingText by activity.incomingText
@@ -184,8 +196,10 @@ private fun Shell(activity: MainActivity) {
     val openApp by activity.openApp
     LaunchedEffect(openApp, allApps) {
         val p = openApp ?: return@LaunchedEffect
-        val e = allApps?.firstOrNull { it.packageName == p } ?: return@LaunchedEffect
-        activity.openApp.value = null; openXray(XrayTarget.Installed(e))
+        val apps = allApps ?: return@LaunchedEffect
+        activity.openApp.value = null
+        // An alert about an app that isn't on the phone (a watched app) opens its catalogue page.
+        apps.firstOrNull { it.packageName == p }?.let { openXray(XrayTarget.Installed(it)) } ?: push("cat:$p")
     }
     val openCat: (String) -> Unit = { p -> allApps?.firstOrNull { it.packageName == p }?.let { openXray(XrayTarget.Installed(it)) } ?: push("cat:$p") }
 
@@ -211,7 +225,7 @@ private fun Shell(activity: MainActivity) {
                         top != null -> {
                             val target = resolveXray(top)
                             if (target != null) XrayScreen(target, vm, onBack = { pop() }, onRemoved = { pop(); vm.refreshRecent() }, onEdit = { editing = it }, onOpenCatalogue = { push("cat:$it") }, onCompare = { comparing = it })
-                            else Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+                            else MissingTarget(loading = allApps == null, file = top.startsWith("file:"), onBack = { pop() }, onRetry = { vm.load(force = true); vm.refreshRecent() })
                         }
                         else -> Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                             Box(Modifier.weight(1f)) {
@@ -254,4 +268,22 @@ private fun Shell(activity: MainActivity) {
 
     editing?.let { t -> EditSheet(t, onDismiss = { editing = null }) }
     comparing?.let { first -> ComparePicker(first, vm, onPick = { second -> comparing = null; push("cmp:$first|$second") }, onDismiss = { comparing = null }) }
+}
+
+/** Shown when the app or file an X-ray was opened for is no longer there (uninstalled, or removed from Recent). */
+@Composable
+private fun MissingTarget(loading: Boolean, file: Boolean, onBack: () -> Unit, onRetry: () -> Unit) {
+    val pal = LocalPalette.current
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding(), contentAlignment = Alignment.Center) {
+        if (loading) { androidx.compose.material3.CircularProgressIndicator(color = pal.accent); return@Box }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
+            Text(if (file) "That file is no longer here" else "That app is no longer on this phone", style = MaterialTheme.typography.titleMedium)
+            Text(if (file) "It may have been removed from Recent." else "It may have been uninstalled or disabled.", color = pal.muted,
+                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp, bottom = 20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                androidx.compose.material3.OutlinedButton(onClick = onBack) { Text("Back") }
+                androidx.compose.material3.Button(onClick = onRetry) { Text("Try again") }
+            }
+        }
+    }
 }

@@ -3,6 +3,7 @@
 // Forks must keep the torusapps.com credit. See NOTICE.
 package com.jonjackson.xray.ui.settings
 
+import androidx.compose.runtime.LaunchedEffect
 import com.jonjackson.xray.core.links.Links
 import com.jonjackson.xray.data.UpdateMode
 import com.jonjackson.xray.data.FetchMode
@@ -123,7 +124,7 @@ fun SettingsScreen(vm: MainViewModel) {
             Column {
                 Text("Your apps never leave this phone", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Every app is checked here, on the phone. X-Ray has no adverts, no trackers, no analytics and no account. Its only download is the signed daily update from torusapps.com.",
+                    "Every app is checked here, on the phone. X-Ray has no adverts, no trackers, no analytics and no account. It downloads two things: the signed daily update from torusapps.com, and, only when you ask it to check an app that isn't listed, that one app from F-Droid or APKPure (see below).",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -166,9 +167,9 @@ fun SettingsScreen(vm: MainViewModel) {
                 listOf(AppScope.USER, AppScope.SYSTEM, AppScope.ALL).forEach { sc -> Choice(sc.label, s.defaultScope == sc) { set { it.copy(defaultScope = sc) } } }
             }
             Spacer(Modifier.height(8.dp))
-            Toggle("Scan apps in the background", "Checks every app as soon as you open X-Ray. Turn off to check an app only when you open it.", s.scanInBackground) { v -> set { it.copy(scanInBackground = v) } }
-            ActionRow("Rescan all apps", "Clears saved results and checks everything again.") {
-                vm.rescanAll(); Toast.makeText(ctx, "Rescanning…", Toast.LENGTH_SHORT).show()
+            Toggle("Scan apps in the background", "Checks every app as soon as you open X-Ray, and new apps for alerts. Turn off to check an app only when you open it; a check already running stops.", s.scanInBackground) { v -> set { it.copy(scanInBackground = v) } }
+            ActionRow("Rescan all apps", "Clears saved results and checks everything again, once, even with background scanning off.") {
+                vm.rescanAll(); Toast.makeText(ctx, "Checking all apps again…", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -209,12 +210,25 @@ fun SettingsScreen(vm: MainViewModel) {
         }
 
         Section("Alerts", Icons.Rounded.NotificationsActive) {
-            val allowed = remember(s) { com.jonjackson.xray.core.radar.Alerts.allowed(ctx) }
-            val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+            // Checked again after Android's answer and every time X-Ray comes back on screen.
+            val resumed = (ctx as? com.jonjackson.xray.MainActivity)?.resumed?.value ?: 0
+            var allowed by remember { mutableStateOf(com.jonjackson.xray.core.radar.Alerts.allowed(ctx)) }
+            LaunchedEffect(resumed) { allowed = com.jonjackson.xray.core.radar.Alerts.allowed(ctx) }
+            val openSystem = {
+                runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)) }
+                Unit
+            }
+            val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+                allowed = com.jonjackson.xray.core.radar.Alerts.allowed(ctx)
+                // Android won't ask again after a second "Don't allow": send the user to the system page instead.
+                val act = ctx as? android.app.Activity
+                if (!ok && act != null && Build.VERSION.SDK_INT >= 33 && !act.shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)) openSystem()
+            }
             if (!allowed) {
                 Text("Notifications are off for X-Ray.", style = MaterialTheme.typography.bodyMedium, color = pal.medium)
-                ActionRow("Allow quiet notifications", "Android asks you. They never make a sound.") {
-                    if (Build.VERSION.SDK_INT >= 33) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                ActionRow("Allow quiet notifications", "They never make a sound.") {
+                    val needsPermission = Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (needsPermission) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS) else openSystem()
                 }
             }
             Toggle("New apps", "When you install an app, X-Ray checks it and tells you its score.", s.notifyNew) { v -> set { it.copy(notifyNew = v) } }

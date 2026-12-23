@@ -3,6 +3,8 @@
 // Forks must keep the torusapps.com credit. See NOTICE.
 package com.jonjackson.xray.ui.apps
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
@@ -134,7 +136,9 @@ fun AppsScreen(vm: MainViewModel, listState: LazyListState, onEdit: (AppEntry) -
     val progress by vm.progress.collectAsStateWithLifecycle()
     val l by vm.list.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
-    var searching by remember { mutableStateOf(false) }
+    // The field stays open whenever a search is still filtering the list, even after leaving and coming back.
+    var searchOpen by remember { mutableStateOf(false) }
+    val searching = searchOpen || l.query.isNotBlank()
     var sortSheet by remember { mutableStateOf(false) }
     var actionsFor by remember { mutableStateOf<AppEntry?>(null) }
     val pal = LocalPalette.current
@@ -155,8 +159,7 @@ fun AppsScreen(vm: MainViewModel, listState: LazyListState, onEdit: (AppEntry) -
                 Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HeaderButton(if (searching) Icons.Rounded.Close else Icons.Rounded.Search, if (searching) "Close search" else "Search") {
-                if (searching) vm.setQuery("")
-                searching = !searching
+                if (searching) { vm.setQuery(""); searchOpen = false } else searchOpen = true
             }
             Spacer(Modifier.width(6.dp))
             HeaderButton(Icons.AutoMirrored.Rounded.Sort, "Sort") { sortSheet = true }
@@ -335,7 +338,9 @@ fun AppRow(e: AppEntry, scan: SdkScan?, score: Int?, scanning: Boolean, onClick:
                     scan != null -> {
                         if (scan.ads.isNotEmpty()) Pill("${scan.ads.size} ad kit${if (scan.ads.size == 1) "" else "s"}", pal.high, icon = Icons.Rounded.Campaign)
                         if (scan.trackers.isNotEmpty()) Pill("${scan.trackers.size} tracker${if (scan.trackers.size == 1) "" else "s"}", pal.medium, icon = Icons.Rounded.Radar)
-                        if (scan.ads.isEmpty() && scan.trackers.isEmpty()) Pill("No ads or trackers", pal.ok, icon = Icons.Rounded.Shield)
+                        // "No ads or trackers" only after a finished check; an unfinished one says so.
+                        if (!scan.complete) Pill("Check unfinished", pal.medium, icon = Icons.Rounded.Warning)
+                        else if (scan.ads.isEmpty() && scan.trackers.isEmpty()) Pill("No ads or trackers", pal.ok, icon = Icons.Rounded.Shield)
                     }
                     scanning -> Shimmer(Modifier.width(92.dp).height(18.dp).clip(RoundedCornerShape(50)))
                 }
@@ -406,7 +411,7 @@ private fun Modifier.combinedClickableCompat(onClick: () -> Unit) = this.then(Mo
 private fun SortSheet(current: SortBy, desc: Boolean, onPick: (SortBy, Boolean) -> Unit, onDismiss: () -> Unit) {
     val pal = LocalPalette.current
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(true), containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
             Text("Sort apps", style = MaterialTheme.typography.titleLarge)
             Text("Tap the same option again to reverse the order.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
@@ -444,7 +449,7 @@ private fun QuickActionsSheet(e: AppEntry, onOpen: () -> Unit, onEdit: () -> Uni
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(true), containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp).navigationBarsPadding()) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp).navigationBarsPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppIcon(e.packageName, size = 48.dp)
                 Spacer(Modifier.width(12.dp))

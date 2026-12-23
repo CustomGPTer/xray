@@ -39,8 +39,17 @@ data class PermEntry(val name: String, val desc: PermDescription, val granted: B
 
 enum class ComponentType(val label: String) { ACTIVITY("Screens"), SERVICE("Services"), RECEIVER("Receivers"), PROVIDER("Providers") }
 
-data class ComponentEntry(val name: String, val type: ComponentType, val exported: Boolean, val permission: String?, val enabled: Boolean) {
-    val openToOtherApps get() = exported && permission == null
+data class ComponentEntry(
+    val name: String, val type: ComponentType, val exported: Boolean, val permission: String?, val enabled: Boolean,
+    /** Providers only: the permission needed to change their data (permission is the one to read it). */
+    val writePermission: String? = null,
+) {
+    /** Only an active part counts: a disabled one can't be started by anything. */
+    val openToOtherApps get() = exported && enabled && (permission == null || (type == ComponentType.PROVIDER && writePermission == null))
+    val readOpen get() = exported && enabled && permission == null
+    val writeOpen get() = type == ComponentType.PROVIDER && exported && enabled && writePermission == null
+    /** How it's open, for the report. */
+    val access get() = when { type != ComponentType.PROVIDER -> "open"; readOpen && writeOpen -> "read and write open"; readOpen -> "read open"; writeOpen -> "write open"; else -> "protected" }
 }
 
 data class NativeLib(val abi: String, val name: String, val size: Long)
@@ -49,9 +58,13 @@ data class SplitInfo(val name: String, val path: String, val size: Long)
 
 data class SecurityFlag(val title: String, val detail: String, val severity: Risk, val passed: Boolean)
 
+data class PartCheck(val name: String, val ok: Boolean)
+
 data class SchemeInfo(
     val v1: Boolean, val v2: Boolean, val v3: Boolean, val v31: Boolean, val v4: Boolean,
     val verified: Boolean, val problems: List<String>,
+    /** Each file checked (base first, then split parts). */
+    val parts: List<PartCheck> = emptyList(),
 )
 
 data class XrayReport(
@@ -128,11 +141,22 @@ class XrayAnalyzer(private val ctx: Context, private val repo: AppRepository) {
                 if (archive != null) null else granted?.getOrNull(i)?.let { it and PackageInfo.REQUESTED_PERMISSION_GRANTED != 0 })
         }.sortedWith(compareByDescending<PermEntry> { it.desc.risk.rank }.thenBy { it.desc.title })
 
+        // The enabled state that applies now: the app as a whole, the manifest, and any change made on the phone since.
+        val appOn = ai.enabled
+        fun on(name: String, manifest: Boolean): Boolean {
+            if (!appOn) return false
+            if (archive != null) return manifest
+            return when (runCatching { pm.getComponentEnabledSetting(android.content.ComponentName(pi.packageName, name)) }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> manifest
+                else -> false
+            }
+        }
         val comps = buildList {
-            pi.activities?.forEach { add(ComponentEntry(it.name, ComponentType.ACTIVITY, it.exported, it.permission, it.enabled)) }
-            pi.services?.forEach { add(ComponentEntry(it.name, ComponentType.SERVICE, it.exported, it.permission, it.enabled)) }
-            pi.receivers?.forEach { add(ComponentEntry(it.name, ComponentType.RECEIVER, it.exported, it.permission, it.enabled)) }
-            pi.providers?.forEach { add(ComponentEntry(it.name, ComponentType.PROVIDER, it.exported, it.readPermission ?: it.writePermission, it.enabled)) }
+            pi.activities?.forEach { add(ComponentEntry(it.name, ComponentType.ACTIVITY, it.exported, it.permission, on(it.name, it.enabled))) }
+            pi.services?.forEach { add(ComponentEntry(it.name, ComponentType.SERVICE, it.exported, it.permission, on(it.name, it.enabled))) }
+            pi.receivers?.forEach { add(ComponentEntry(it.name, ComponentType.RECEIVER, it.exported, it.permission, on(it.name, it.enabled))) }
+            pi.providers?.forEach { add(ComponentEntry(it.name, ComponentType.PROVIDER, it.exported, it.readPermission, on(it.name, it.enabled), it.writePermission)) }
         }
 
         val (certs, rotated) = certificates(pi)
@@ -212,14 +236,30 @@ class XrayAnalyzer(private val ctx: Context, private val repo: AppRepository) {
         return list to (!si.hasMultipleSigners() && sigs.orEmpty().size > 1)
     }
 
-    /** Signature scheme check reads the whole file, so it runs only when the user opens that section. */
-    suspend fun schemes(apkPath: String): SchemeInfo = withContext(Dispatchers.IO) {
-        val r = ApkVerifier.Builder(File(apkPath)).setMinCheckedPlatformVersion(24).build().verify()
-        val idsig = File("$apkPath.idsig").exists()
+    /**
+     * Signature scheme check reads the whole files, so it runs only when the user opens that section.
+     * Every part of a split app is checked, and all parts must be signed by the same key.
+     */
+    suspend fun schemes(apkPaths: List<String>): SchemeInfo = withContext(Dispatchers.IO) {
+        val results = apkPaths.map { p -> p to runCatching { ApkVerifier.Builder(File(p)).setMinCheckedPlatformVersion(24).build().verify() }.getOrNull() }
+        val base = results.first().second
+        val signer = { r: ApkVerifier.Result? -> r?.signerCertificates?.firstOrNull()?.encoded?.let { hash("SHA-256", it) } }
+        val baseSigner = signer(base)
+        val problems = ArrayList<String>()
+        val parts = results.map { (p, r) ->
+            val name = File(p).name
+            val ok = r != null && r.isVerified
+            val same = signer(r) == baseSigner && baseSigner != null
+            if (r == null) problems += "$name couldn't be read"
+            else if (!r.isVerified) problems += "$name: " + (r.errors.firstOrNull()?.toString() ?: "signature check failed")
+            else if (!same) problems += "$name is signed by a different key"
+            PartCheck(name, ok && same)
+        }
+        val idsig = File("${apkPaths.first()}.idsig").exists()
         SchemeInfo(
-            v1 = r.isVerifiedUsingV1Scheme, v2 = r.isVerifiedUsingV2Scheme, v3 = r.isVerifiedUsingV3Scheme,
-            v31 = r.isVerifiedUsingV31Scheme, v4 = r.isVerifiedUsingV4Scheme || idsig,
-            verified = r.isVerified, problems = r.errors.map { it.toString() }.take(5),
+            v1 = base?.isVerifiedUsingV1Scheme == true, v2 = base?.isVerifiedUsingV2Scheme == true, v3 = base?.isVerifiedUsingV3Scheme == true,
+            v31 = base?.isVerifiedUsingV31Scheme == true, v4 = base?.isVerifiedUsingV4Scheme == true || idsig,
+            verified = parts.all { it.ok }, problems = problems.take(6), parts = parts,
         )
     }
 

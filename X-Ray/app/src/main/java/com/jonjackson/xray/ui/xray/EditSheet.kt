@@ -3,6 +3,7 @@
 // Forks must keep the torusapps.com credit. See NOTICE.
 package com.jonjackson.xray.ui.xray
 
+import androidx.compose.foundation.verticalScroll
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -67,7 +68,7 @@ fun EditSheet(target: XrayTarget, onDismiss: () -> Unit) {
         is XrayTarget.Archive -> Handoff(target.file.label ?: target.file.displayName.substringBeforeLast('.'), "", listOf(target.file.basePath) + target.file.splitPaths, target.file.packageName ?: target.key, target.file.basePath)
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(true), containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 22.dp).navigationBarsPadding()) {
+        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 22.dp).padding(bottom = 22.dp).navigationBarsPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppIcon(h.pkg, h.archive, size = 48.dp)
                 Spacer(Modifier.width(12.dp))

@@ -115,7 +115,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshChanges()
         // Keep the home-screen widget in step with the phone score.
-        viewModelScope.launch { summary.collect { sm -> if (sm != null && !frozen && sm.scored > 0) com.jonjackson.xray.core.widget.ScoreWidget.save(a, sm.score, sm.scored) } }
+        // Also cleared when nothing is scored and no check is running (after "Check all apps again", for example).
+        viewModelScope.launch {
+            combine(summary, _progress) { sm, p -> sm to p }.collect { (sm, p) ->
+                if (sm != null && !frozen && (sm.scored > 0 || (!p.running && scanJob?.isActive != true))) com.jonjackson.xray.core.widget.ScoreWidget.save(a, sm.score, sm.scored)
+            }
+        }
         // When a new pack brings new kits, every app is checked again for them.
         viewModelScope.launch {
             var last = com.jonjackson.xray.core.scan.SdkSignatures.version
@@ -125,6 +130,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val s = a.settings.flow.first()
             _list.value = ListState(scope = s.defaultScope, sort = s.sortBy, descending = s.sortDescending)
             load()
+        }
+        // Turning background checks off stops a check already running; turning them on starts one.
+        viewModelScope.launch {
+            var last: Boolean? = null
+            a.settings.flow.collect { s ->
+                val on = s.scanInBackground
+                if (last != null && on != last && !frozen) {
+                    if (!on) { scanJob?.cancel(); _progress.value = ScanProgress() } else _apps.value?.let { startScan(it) }
+                }
+                last = on
+            }
         }
         refreshRecent()
     }
@@ -139,7 +155,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startScan(list)
     }
 
-    private fun startScan(list: List<AppEntry>) {
+    /**
+     * When X-Ray comes back on screen: picks up apps installed, removed or updated meanwhile, and new changes.
+     * Only apps that actually changed are checked; nothing restarts if the list is the same.
+     */
+    fun refreshOnResume() = viewModelScope.launch {
+        if (frozen || _apps.value == null) return@launch
+        refreshChanges(); refreshRecent()
+        val list = runCatching { a.apps.loadInstalled() }.getOrNull() ?: return@launch
+        val before = _apps.value.orEmpty().associate { it.packageName to it.lastUpdate }
+        val after = list.associate { it.packageName to it.lastUpdate }
+        if (before != after) { _apps.value = list; startScan(list) }
+    }
+
+    private fun startScan(list: List<AppEntry>, once: Boolean = false) {
         scanJob?.cancel()
         scanJob = viewModelScope.launch {
             // Cached results first — instant.
@@ -149,7 +178,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 cached[e.packageName] = c.scan; c.score?.let { cachedScores[e.packageName] = it }
             }
             _scans.value = cached; _scores.value = cachedScores
-            if (!settings.value.scanInBackground) { _progress.value = ScanProgress(); return@launch }
+            // "Check all apps again" runs once even with background checks off; otherwise the setting decides.
+            if (!once && !a.settings.flow.first().scanInBackground) { _progress.value = ScanProgress(); return@launch }
             val todo = list.filter { it.packageName !in cachedScores }
                 .sortedWith(compareBy<AppEntry> { it.isSystem }.thenBy { it.sizeBytes })
             _progress.value = ScanProgress(0, todo.size)
@@ -186,7 +216,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The full score: permissions, kits, open parts and security checks — exactly what the X-ray page shows. */
-    private suspend fun fullScore(e: AppEntry, scan: SdkScan): Int? = runCatching {
+    private suspend fun fullScore(e: AppEntry, scan: SdkScan): Int? = if (!scan.complete) null else runCatching {
         val r = a.xray.analyseInstalled(e.packageName)
         val v = com.jonjackson.xray.core.xray.PrivacyScore.compute(r, scan).score
         a.scanner.putScore(e.packageName, e.lastUpdate, v); v
@@ -196,10 +226,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun reportScore(pkg: String, score: Int) { if (_scores.value[pkg] != score) _scores.update { it + (pkg to score) } }
 
     /** Scan a single app right now (used by the X-ray page if the background scan hasn't reached it). */
-    suspend fun scanNow(e: AppEntry): SdkScan {
-        _scans.value[e.packageName]?.let { return it }
+    /** [force] runs the check again even when an unfinished result is held (the "Try again" button). */
+    suspend fun scanNow(e: AppEntry, force: Boolean = false): SdkScan {
+        _scans.value[e.packageName]?.let { if (it.complete || !force) return it }
         val r = withContext(Dispatchers.IO) { a.scanner.scan(e.packageName, e.lastUpdate, e.apkPaths.map(::File)) }
         _scans.update { it + (e.packageName to r) }
+        if (r.complete) fullScore(e, r)?.let { reportScore(e.packageName, it) }
         return r
     }
 
@@ -215,7 +247,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshRecent() = viewModelScope.launch(Dispatchers.IO) { _recent.value = a.files.recent() }
 
     fun rescanAll() = viewModelScope.launch {
-        a.scanner.clear(); _scans.value = emptyMap(); _scores.value = emptyMap(); _apps.value?.let { startScan(it) }
+        a.scanner.clear(); _scans.value = emptyMap(); _scores.value = emptyMap(); _apps.value?.let { startScan(it, once = true) }
     }
 
     companion object {

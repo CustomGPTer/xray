@@ -3,6 +3,9 @@
 // Forks must keep the torusapps.com credit. See NOTICE.
 package com.jonjackson.xray.ui.catalogue
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -137,7 +140,7 @@ fun CatalogueScreen(
             drawRect(Brush.verticalGradient(listOf(Color.Transparent, bgFade), startY = size.height * 0.45f))
         }
         LazyColumn(state = rememberLazyListState(), contentPadding = PaddingValues(bottom = 40.dp), modifier = Modifier.fillMaxSize()) {
-            item(key = "hero") { Hero(pkg, name, e, row, Modifier.statusBarsPadding().padding(top = 56.dp)) }
+            item(key = "hero") { Hero(pkg, name, e, row, installed != null, Modifier.statusBarsPadding().padding(top = 56.dp)) }
             if (!loaded) { item { Column(Modifier.padding(16.dp)) { repeat(3) { Shimmer(Modifier.fillMaxWidth().height(110.dp).padding(vertical = 6.dp).clip(RoundedCornerShape(22.dp))) } } }; return@LazyColumn }
             var i = 0
             item(key = "actions") {
@@ -149,11 +152,13 @@ fun CatalogueScreen(
                         }
                         BigAction(Icons.AutoMirrored.Rounded.CompareArrows, "Compare", "side by side", Modifier.weight(1f)) { onCompare(pkg) }
                         BigAction(Icons.Rounded.CloudDownload, "Check", "on this phone", Modifier.weight(1f), enabled = !settings.offline && settings.fetchMode != FetchMode.NEVER) { fetching = true }
-                        BigAction(Icons.Rounded.Share, "Share", "picture", Modifier.weight(1f), enabled = e?.score != null) {
+                        // A listing without a code check has no kit counts to share.
+                        BigAction(Icons.Rounded.Share, "Share", "picture", Modifier.weight(1f), enabled = e?.score != null && e.source != "fdroid") {
                             scope.launch {
                                 val icon = app.catalogue.icon(pkg)?.asAndroidBitmap()
                                 e?.score?.let { s ->
                                     ShareCard.share(ctx, ShareCard.Data(name, pkg, icon, s, e.ads.size, e.trackers.size, PrivacyScoring.permCounts(e.perms).first, "Search for it in X-Ray: torusapps.com/xray"))
+                                        ?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
                                 }
                             }
                         }
@@ -190,8 +195,10 @@ fun CatalogueScreen(
                 val trk = all.filter { it.sdk.kind != SdkKind.ADS }.sortedByDescending { it.classes }
                 item(key = "score") { Enter(i++) { ScoreCardView(b) { SourceNote(e) } } }
                 e.dataSafety?.let { ds -> item(key = "ds") { Enter(i++) { DataSafetyCard(ds, ads.size + trk.size, e.source != "fdroid") } } }
-                item(key = "ads") { Enter(i++) { SdkCardView(ads, ads = true, editTip = false) } }
-                item(key = "trk") { Enter(i++) { SdkCardView(trk, ads = false, editTip = false) } }
+                // An F-Droid listing has no code check behind it, so it shows "not checked", never a green zero.
+                val unknown = if (e.source == "fdroid") "Only the store listing has been read; the app's code hasn't been checked for kits yet." + (if (e.antiFeatures.any { it.contains("Track", true) }) " F-Droid's listing flags it for tracking." else "") else null
+                item(key = "ads") { Enter(i++) { SdkCardView(ads, ads = true, editTip = false, unknown = unknown) } }
+                item(key = "trk") { Enter(i++) { SdkCardView(trk, ads = false, editTip = false, unknown = unknown) } }
                 if (e.antiFeatures.isNotEmpty()) item(key = "af") { Enter(i++) { AntiFeatures(e.antiFeatures) } }
                 item(key = "perms") {
                     Enter(i++) {
@@ -231,7 +238,7 @@ fun CatalogueScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Hero(pkg: String, name: String, e: CatEntry?, row: NameRow?, modifier: Modifier) {
+private fun Hero(pkg: String, name: String, e: CatEntry?, row: NameRow?, onPhone: Boolean, modifier: Modifier) {
     val pal = LocalPalette.current
     Column(modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(contentAlignment = Alignment.Center) {
@@ -249,7 +256,7 @@ private fun Hero(pkg: String, name: String, e: CatEntry?, row: NameRow?, modifie
             (e?.category ?: row?.category)?.takeIf { it.isNotBlank() }?.let { Pill(it, pal.accent2) }
             if (e?.onPlay == true) Pill("Google Play", pal.muted)
             if (e?.onFdroid == true || row?.fdroid == true) Pill("F-Droid", pal.ok)
-            Pill("Not installed", pal.muted)
+            if (onPhone) Pill("On this phone", pal.ok) else Pill("Not installed", pal.muted)
         }
         e?.summary?.let { Spacer(Modifier.height(10.dp)); Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center) }
         Spacer(Modifier.height(16.dp))
@@ -266,7 +273,7 @@ private fun SourceNote(e: CatEntry) {
     val (text, link) = when (e.source) {
         "own" -> "X-Ray downloaded version$v and checked its code on $on." to null
         "exodus" -> "From Exodus Privacy's report on version$v ($on). Exodus lists kits it found but not how much of each, so bars aren't shown." to "https://reports.exodus-privacy.eu.org/en/reports/${e.pkg}/latest/"
-        "fdroid" -> "From F-Droid's listing of version$v. F-Droid only carries open-source apps and flags ones that track you." to null
+        "fdroid" -> "From F-Droid's listing of version$v. Its code hasn't been checked, so the score covers permissions only and kits aren't known yet. F-Droid only carries open-source apps and flags ones that track you." to null
         else -> "" to null
     }
     Spacer(Modifier.height(12.dp))
@@ -348,22 +355,28 @@ fun FetchSheet(pkg: String, name: String, fdroidVc: Long?, onDismiss: () -> Unit
     var progress by remember { mutableFloatStateOf(0f) }
     var mb by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    var dontAsk by remember { mutableStateOf(true) }
+    // Unticked until the user chooses it, and only saved once a download has actually worked.
+    var dontAsk by remember { mutableStateOf(false) }
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun go() {
         running = true; error = null
-        scope.launch {
-            if (dontAsk && settings.fetchMode == FetchMode.ASK) app.settings.update { it.copy(fetchMode = FetchMode.AUTO) }
+        job = scope.launch {
             runCatching {
                 app.fetcher.fetch(pkg, fdroidVc) { done, total ->
                     progress = if (total > 0) done / total.toFloat() else 0f
                     mb = "%.1f MB".format(done / 1048576.0) + if (total > 0) " of %.1f MB".format(total / 1048576.0) else ""
                 }
-            }.onSuccess { onDone(it) }.onFailure { error = it.message ?: "Couldn't fetch this app."; running = false }
+            }.onSuccess {
+                if (dontAsk && settings.fetchMode == FetchMode.ASK) app.settings.update { s -> s.copy(fetchMode = FetchMode.AUTO) }
+                onDone(it)
+            }.onFailure { if (it !is kotlinx.coroutines.CancellationException) error = it.message ?: "Couldn't fetch this app."; running = false }
         }
     }
+    fun cancel() { job?.cancel(); job = null; running = false; progress = 0f; mb = "" }
     LaunchedEffect(Unit) { if (settings.fetchMode == FetchMode.AUTO) go() }
-    ModalBottomSheet(onDismissRequest = { if (!running) onDismiss() }, sheetState = rememberModalBottomSheetState(true), containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 26.dp)) {
+    // Dismissing while it runs cancels the download.
+    ModalBottomSheet(onDismissRequest = { if (running) cancel(); onDismiss() }, sheetState = rememberModalBottomSheetState(true), containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).padding(bottom = 26.dp).navigationBarsPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CatIcon(pkg, 46.dp)
                 Spacer(Modifier.width(12.dp))
@@ -386,6 +399,9 @@ fun FetchSheet(pkg: String, name: String, fdroidVc: Long?, onDismiss: () -> Unit
                 Spacer(Modifier.height(10.dp))
                 if (progress > 0f) LinearProgressIndicator({ progress }, Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)), color = pal.accent, trackColor = pal.accent.copy(alpha = 0.15f))
                 else LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)), color = pal.accent, trackColor = pal.accent.copy(alpha = 0.15f))
+                Spacer(Modifier.height(12.dp))
+                Text("Cancel", color = pal.accent, style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(pal.accent.copy(alpha = 0.12f)).clickable { cancel() }.padding(horizontal = 16.dp, vertical = 9.dp))
             }
             error?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = pal.medium)

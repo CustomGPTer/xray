@@ -94,9 +94,18 @@ fun PhoneScoreCard(s: PhoneSummary?, progress: ScanProgress, onOpen: (AppEntry) 
                         Text(PrivacyScoring.grade(score), style = MaterialTheme.typography.headlineSmall, color = col)
                         Text("Average of the ${s.scored} app${if (s.scored == 1) "" else "s"} you installed", style = MaterialTheme.typography.bodySmall, color = pal.muted)
                     }
-                    else -> {
+                    progress.running || s == null -> {
                         Text("Scanning your apps", style = MaterialTheme.typography.titleLarge)
                         Text("Everything is checked on this phone. Nothing is sent anywhere.", style = MaterialTheme.typography.bodySmall, color = pal.muted)
+                    }
+                    // Idle with nothing scored: says why, instead of claiming a scan is running.
+                    !com.jonjackson.xray.ui.components.LocalSettings.current.scanInBackground -> {
+                        Text("Not checked yet", style = MaterialTheme.typography.titleLarge)
+                        Text("Background checks are off. Open an app to check it, or use \"Check all apps again\" in Settings.", style = MaterialTheme.typography.bodySmall, color = pal.muted)
+                    }
+                    else -> {
+                        Text("No score yet", style = MaterialTheme.typography.titleLarge)
+                        Text(if (s.total == 0) "There are no apps you installed to check." else "None of your apps could be fully checked yet.", style = MaterialTheme.typography.bodySmall, color = pal.muted)
                     }
                 }
                 if (progress.running) {
@@ -180,7 +189,8 @@ fun BigGauge(score: Int?, scanning: Boolean, size: Dp) {
             }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(if (score == null) "··" else "${(anim.value * 100).toInt()}", fontSize = (size.value * 0.27f).sp, fontWeight = FontWeight.Bold, color = col)
+            // Rounded while moving, and exactly the stored score once it settles.
+            Text(if (score == null) "··" else "${if (anim.isRunning) kotlin.math.round(anim.value * 100).toInt() else score}", fontSize = (size.value * 0.27f).sp, fontWeight = FontWeight.Bold, color = col)
             Text("/ 100", fontSize = 11.sp, color = pal.muted)
         }
     }

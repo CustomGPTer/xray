@@ -37,8 +37,11 @@ object ShareCard {
         // icon
         d.icon?.let { c.drawBitmap(it, null, RectF(w / 2f - 110, 110f, w / 2f + 110, 330f), Paint(Paint.FILTER_BITMAP_FLAG)) }
         val t = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
-        t.textSize = 64f; c.drawText(d.name.take(28), w / 2f, 420f, t)
-        t.typeface = Typeface.MONOSPACE; t.textSize = 30f; t.color = 0xFF9AA4BD.toInt(); c.drawText(d.pkg.take(44), w / 2f, 470f, t)
+        // Measured to fit the picture with a margin: wide names shrink a little, then shorten with an ellipsis.
+        val room = w - 120f
+        t.textSize = 64f; if (t.measureText(d.name) > room) t.textSize = maxOf(44f, 64f * room / t.measureText(d.name))
+        c.drawText(fitText(d.name, t, room), w / 2f, 420f, t)
+        t.typeface = Typeface.MONOSPACE; t.textSize = 30f; t.color = 0xFF9AA4BD.toInt(); c.drawText(fitText(d.pkg, t, room), w / 2f, 470f, t)
         // gauge
         val sc = col(d.score)
         val r = RectF(w / 2f - 210, 540f, w / 2f + 210, 960f)
@@ -65,14 +68,29 @@ object ShareCard {
         return b
     }
 
-    fun share(ctx: Context, d: Data) {
-        val dir = File(ctx.cacheDir, "share").apply { deleteRecursively(); mkdirs() }
-        val f = File(dir, "${d.name.replace(Regex("[^A-Za-z0-9 ]"), "").trim().ifBlank { "app" }} X-Ray.png")
-        f.outputStream().use { render(d).compress(Bitmap.CompressFormat.PNG, 100, it) }
+    private fun fitText(s: String, p: Paint, width: Float): String =
+        if (p.measureText(s) <= width) s else android.text.TextUtils.ellipsize(s, android.text.TextPaint(p), width, android.text.TextUtils.TruncateAt.END).toString()
+
+    /**
+     * Draws and saves the picture off the main thread, then opens the share sheet. Each share gets its own
+     * file, and earlier ones are only tidied once they're an hour old, so an app still reading one isn't cut off.
+     * Returns an error message, or null when the share sheet opened.
+     */
+    suspend fun share(ctx: Context, d: Data): String? {
+        val f = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val dir = File(ctx.cacheDir, "share").apply { mkdirs() }
+                dir.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 3_600_000L) it.delete() }
+                val f = File(dir, "${d.name.replace(Regex("[^A-Za-z0-9 ]"), "").trim().ifBlank { "app" }} X-Ray ${System.currentTimeMillis().toString(36)}.png")
+                val bmp = render(d)
+                val ok = try { f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } } finally { bmp.recycle() }
+                if (!ok || f.length() == 0L) { f.delete(); null } else f
+            }.getOrNull()
+        } ?: return "Couldn't make the picture. Your phone may be short of space."
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.handoff", f)
         val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
             .putExtra(Intent.EXTRA_TEXT, "${d.name} scores ${d.score}/100 for privacy on X-Ray. ${d.note}").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        ctx.startActivity(Intent.createChooser(send, "Share ${d.name}'s X-ray").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return runCatching { ctx.startActivity(Intent.createChooser(send, "Share ${d.name}'s X-ray").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); null }.getOrElse { "Nothing on this phone can share pictures." }
     }
 
     @Suppress("unused") private fun unused(r: Rect, s: LinearGradient) = Unit

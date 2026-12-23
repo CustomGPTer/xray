@@ -31,17 +31,37 @@ data class ImportedApk(
 /** Private workspace for files the user opens. Nothing here is ever shared or uploaded. */
 class ApkFiles(private val ctx: Context) {
     private val root = File(ctx.filesDir, "workspace/imports").apply { mkdirs() }
+    /** Apps X-Ray fetched only to check: a temporary place, never listed in Recent, emptied on every start. */
+    private val fetchedRoot = File(ctx.cacheDir, "fetched").apply { mkdirs() }
+    private val fetched = java.util.concurrent.ConcurrentHashMap<String, ImportedApk>()
     private val index = File(ctx.filesDir, "workspace/recent.json")
+
+    /** A fetched app still open on screen. */
+    fun fetchedItem(id: String): ImportedApk? = fetched[id]
+
+    /**
+     * Startup tidy-up: removes fetched copies from earlier sessions, and any checked-file folder the
+     * Recent list no longer refers to (dropped off the list, or an import that never finished).
+     */
+    suspend fun reconcile() = withContext(Dispatchers.IO) {
+        fetchedRoot.listFiles()?.forEach { it.deleteRecursively() }
+        val keep = recent().map { it.id }.toSet()
+        val recentEnough = System.currentTimeMillis() - 10 * 60_000L  // never an import that's still being copied
+        root.listFiles()?.forEach { if (it.name !in keep && it.lastModified() < recentEnough) it.deleteRecursively() }
+    }
 
     suspend fun import(uri: Uri): ImportedApk = withContext(Dispatchers.IO) {
         val name = displayName(uri) ?: "file.apk"
         val id = System.currentTimeMillis().toString(36)
         val dir = File(root, id).apply { mkdirs() }
         val raw = File(dir, "source.bin")
-        ctx.contentResolver.openInputStream(uri)?.use { ins -> raw.outputStream().use { ins.copyTo(it, 1 shl 16) } }
-            ?: throw IllegalArgumentException("Couldn't open that file.")
+        // Copying and indexing are one step: if either fails, nothing is left behind.
         try {
-            importFile(raw, name, id, dir)
+            ctx.contentResolver.openInputStream(uri)?.use { ins -> raw.outputStream().use { ins.copyTo(it, 1 shl 16) } }
+                ?: throw IllegalArgumentException("Couldn't open that file.")
+            val item = importFile(raw, name, id, dir)
+            remember(item)
+            item
         } catch (t: Throwable) {
             dir.deleteRecursively(); throw t
         }
@@ -50,9 +70,11 @@ class ApkFiles(private val ctx: Context) {
     /** A file X-Ray fetched itself to check. Kept only while its X-ray is open. */
     suspend fun importDownloaded(raw: File, name: String): ImportedApk = withContext(Dispatchers.IO) {
         val id = "f" + System.currentTimeMillis().toString(36)
-        val dir = File(root, id).apply { mkdirs() }
-        val moved = File(dir, "source.bin"); if (!raw.renameTo(moved)) { raw.copyTo(moved, true); raw.delete() }
-        try { importFile(moved, name, id, dir) } catch (t: Throwable) { dir.deleteRecursively(); throw t }
+        val dir = File(fetchedRoot, id).apply { mkdirs() }
+        try {
+            val moved = File(dir, "source.bin"); if (!raw.renameTo(moved)) { raw.copyTo(moved, true); raw.delete() }
+            importFile(moved, name, id, dir).also { fetched[id] = it }
+        } catch (t: Throwable) { dir.deleteRecursively(); raw.delete(); throw t }
     }
 
     internal fun importFile(raw: File, name: String, id: String, dir: File): ImportedApk {
@@ -68,9 +90,16 @@ class ApkFiles(private val ctx: Context) {
                 if (name.endsWith(".apkm", true)) "This .apkm file is encrypted by the site it came from and can't be opened. Try the .apk or .apks version."
                 else "No app found inside this file."
             }
+            // Several base APKs mean the bundle holds more than one variant of the app: refuse rather than guess.
+            val bases = apkInside.count { File(it.name).name.equals("base.apk", true) }
+            require(bases <= 1) { "This bundle holds $bases versions of the app (more than one base.apk), so X-Ray can't tell which one to check." }
+            // Every part keeps its own file, even when two parts in different folders share a name.
+            val used = HashSet<String>()
             val out = ZipFile(raw).use { z ->
-                apkInside.map { e ->
-                    val f = File(dir, File(e.name).name)
+                apkInside.mapIndexed { i, e ->
+                    var fname = File(e.name).name
+                    if (!used.add(fname.lowercase())) { fname = "${i}_$fname"; used.add(fname.lowercase()) }
+                    val f = File(dir, fname)
                     z.getInputStream(e).use { ins -> f.outputStream().use { ins.copyTo(it, 1 shl 16) } }
                     f
                 }
@@ -85,17 +114,21 @@ class ApkFiles(private val ctx: Context) {
         return result
     }
 
+    /** Adds a checked file to Recent (fetched apps are never listed). Files that drop off the list are deleted. */
     suspend fun remember(item: ImportedApk) = withContext(Dispatchers.IO) {
+        if (item.id.startsWith("f")) { fetched[item.id] = item; return@withContext }
         val list = recent().filter { it.id != item.id }.toMutableList()
         list.add(0, item)
         save(list.take(30))
+        list.drop(30).forEach { File(root, it.id).deleteRecursively() }
     }
 
     suspend fun forget(id: String) = withContext(Dispatchers.IO) {
+        if (id.startsWith("f")) { fetched.remove(id); File(fetchedRoot, id).deleteRecursively(); return@withContext }
         save(recent().filter { it.id != id }); File(root, id).deleteRecursively()
     }
 
-    suspend fun clearAll() = withContext(Dispatchers.IO) { root.deleteRecursively(); root.mkdirs(); index.delete() }
+    suspend fun clearAll() = withContext(Dispatchers.IO) { root.deleteRecursively(); root.mkdirs(); index.delete(); fetched.clear(); fetchedRoot.listFiles()?.forEach { it.deleteRecursively() } }
 
     fun recent(): List<ImportedApk> = runCatching {
         val a = JSONArray(index.readText())
@@ -117,7 +150,8 @@ class ApkFiles(private val ctx: Context) {
                 .put("splits", JSONArray(it.splitPaths)).put("fmt", it.format).put("size", it.sizeBytes)
                 .put("at", it.importedAt).put("label", it.label ?: "").put("pkg", it.packageName ?: ""))
         }
-        index.parentFile?.mkdirs(); index.writeText(a.toString())
+        index.parentFile?.mkdirs()
+        val tmp = File(index.path + ".tmp"); tmp.writeText(a.toString()); if (!tmp.renameTo(index)) { index.writeText(a.toString()); tmp.delete() }
     }
 
     fun workspaceBytes(): Long = root.walkBottomUp().filter { it.isFile }.sumOf { it.length() }

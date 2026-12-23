@@ -181,7 +181,17 @@ fun XrayScreen(
 
     LaunchedEffect(report, scan) {
         val r = report; val sc = scan
-        if (preview == null && r != null && sc != null && target is XrayTarget.Installed) vm.reportScore(target.entry.packageName, PrivacyScore.compute(r, sc).score)
+        if (preview == null && r != null && sc != null && sc.complete && target is XrayTarget.Installed) vm.reportScore(target.entry.packageName, PrivacyScore.compute(r, sc).score)
+    }
+    var retry by remember { mutableStateOf(0) }
+    LaunchedEffect(retry) {
+        if (retry == 0) return@LaunchedEffect
+        val r = report ?: return@LaunchedEffect
+        scan = null
+        scan = when (target) {
+            is XrayTarget.Installed -> runCatching { vm.scanNow(target.entry, force = true) }.getOrNull()
+            is XrayTarget.Archive -> withContext(Dispatchers.IO) { SdkScanEngine.scan(r.entry.apkPaths.map(::File)) }
+        }
     }
 
     // What the daily pack knows about this app: the developer's Data safety answers and safer alternatives.
@@ -189,7 +199,7 @@ fun XrayScreen(
     val cat by androidx.compose.runtime.produceState<com.jonjackson.xray.core.pack.CatEntry?>(null, pkgName) { pkgName?.let { value = app.catalogue.entry(it) } }
     val alts by androidx.compose.runtime.produceState(emptyList<com.jonjackson.xray.core.pack.NameRow>(), cat, scan, report) {
         val c = cat; val r = report; val sc = scan
-        if (c != null && r != null && sc != null) value = app.catalogue.alternatives(c.pkg, c.category, PrivacyScore.compute(r, sc).score)
+        if (c != null && r != null && sc != null && sc.complete) value = app.catalogue.alternatives(c.pkg, c.category, PrivacyScore.compute(r, sc).score)
     }
     val ctxShare = LocalContext.current
     val shareScope = rememberCoroutineScope()
@@ -227,7 +237,7 @@ fun XrayScreen(
                 var i = 0
                 item(key = "actions") { Enter(i++) { ActionRow(target, r, scan, onRemoved, onEdit) } }
                 if (r.entry.isSystem) item(key = "sys") { Enter(i++) { TipCard(Hints.systemApp, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), warning = true) } }
-                item(key = "score") { Enter(i++) { ScoreCard(r, scan) } }
+                item(key = "score") { Enter(i++) { ScoreCard(r, scan) { retry++ } } }
                 cat?.dataSafety?.let { ds -> item(key = "ds") { Enter(i++) { com.jonjackson.xray.ui.catalogue.DataSafetyCard(ds, (scan?.hits?.size ?: 0), scan != null) } } }
                 item(key = "ads") { Enter(i++) { SdkCard(scan, ads = true) } }
                 item(key = "trk") { Enter(i++) { SdkCard(scan, ads = false) } }
@@ -256,8 +266,9 @@ fun XrayScreen(
             Spacer(Modifier.width(12.dp))
             Text(entry?.label ?: "X-ray", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).graphicsLayer { alpha = barA; translationY = (1 - barA) * 12f })
-            if (report != null && scan != null) {
-                IconButton(onClick = { onCompare(report!!.entry.packageName) }) { Icon(Icons.AutoMirrored.Rounded.CompareArrows, "Compare with another app") }
+            // Comparing and sharing need a finished check: a partial one has no final score.
+            if (report != null && scan?.complete == true) {
+                IconButton(onClick = { onCompare(target.key) }) { Icon(Icons.AutoMirrored.Rounded.CompareArrows, "Compare with another app") }
                 IconButton(onClick = {
                     val r = report!!; val sc = scan!!
                     shareScope.launch {
@@ -265,6 +276,7 @@ fun XrayScreen(
                         com.jonjackson.xray.core.links.ShareCard.share(ctxShare, com.jonjackson.xray.core.links.ShareCard.Data(
                             r.entry.label, r.entry.packageName, icon, PrivacyScore.compute(r, sc).score, sc.ads.size, sc.trackers.size,
                             r.perms.count { it.desc.risk == Risk.HIGH }, "Check your own apps with X-Ray: torusapps.com/xray"))
+                            ?.let { Toast.makeText(ctxShare, it, Toast.LENGTH_LONG).show() }
                     }
                 }) { Icon(Icons.Rounded.Share, "Share a picture of this X-ray") }
             }
@@ -343,7 +355,8 @@ private fun ActionRow(target: XrayTarget, r: XrayReport, scan: com.jonjackson.xr
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         BigAction(Icons.Rounded.Edit, "Edit", "in APK Editor", modifier = Modifier.weight(1f)) { onEdit(target) }
-        BigAction(Icons.Rounded.Description, "Report", if (making) "making…" else "PDF", modifier = Modifier.weight(1f), enabled = !making) {
+        // The PDF waits for the code check, so its score always matches the finished on-screen review.
+        BigAction(Icons.Rounded.Description, "Report", if (making) "making…" else if (scan == null) "after check" else "PDF", modifier = Modifier.weight(1f), enabled = !making && scan != null) {
             report.launch("${e.label.replace(Regex("[^A-Za-z0-9 ._-]"), "")} security report.pdf")
         }
         if (target is XrayTarget.Installed) {
@@ -387,20 +400,28 @@ internal fun Card(content: @Composable androidx.compose.foundation.layout.Column
 }
 
 @Composable
-private fun ScoreCard(r: XrayReport, scan: SdkScan?) {
+private fun ScoreCard(r: XrayReport, scan: SdkScan?, onRetry: () -> Unit) {
     val b = remember(r, scan) { PrivacyScore.compute(r, scan) }
-    ScoreCardView(if (scan == null) null else b)
+    val pal = LocalPalette.current
+    when {
+        scan == null -> ScoreCardView(null)
+        !scan.complete -> ScoreCardView(null, waitingTitle = "Check not finished", waitingText = "${scan.problem ?: "Some code couldn't be read"}, so there's no score yet. Kits in the unread code wouldn't be found.", spinning = false) {
+            Text("Try again", color = pal.accent, style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(50)).background(pal.accent.copy(alpha = 0.12f)).clickable { onRetry() }.padding(horizontal = 16.dp, vertical = 9.dp))
+        }
+        else -> ScoreCardView(b)
+    }
 }
 
 /** The privacy score card. [b] null means the code is still being checked. */
 @Composable
-internal fun ScoreCardView(b: PrivacyScore.Breakdown?, waitingTitle: String = "Scanning code…", waitingText: String = "Looking for ad and tracking kits.", below: (@Composable () -> Unit)? = null) {
+internal fun ScoreCardView(b: PrivacyScore.Breakdown?, waitingTitle: String = "Scanning code…", waitingText: String = "Looking for ad and tracking kits.", spinning: Boolean = true, below: (@Composable () -> Unit)? = null) {
     val pal = LocalPalette.current
     Card {
         SectionTitle("Privacy score", Hints.privacyScore, Icons.Rounded.Shield)
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Gauge(b?.score)
+            Gauge(b?.score, spinning)
             Spacer(Modifier.width(18.dp))
             Column(Modifier.weight(1f)) {
                 if (b == null) {
@@ -410,7 +431,8 @@ internal fun ScoreCardView(b: PrivacyScore.Breakdown?, waitingTitle: String = "S
                     Text(b.grade, style = MaterialTheme.typography.headlineSmall, color = pal.forScore(b.score))
                     Spacer(Modifier.height(4.dp))
                     if (b.lines.isEmpty()) Text("Nothing worrying found.", style = MaterialTheme.typography.bodySmall, color = pal.muted)
-                    b.lines.take(6).forEach { (t, v) ->
+                    // Every deduction is listed, so the lines always add up to the score.
+                    b.lines.forEach { (t, v) ->
                         Row(Modifier.padding(vertical = 1.dp)) {
                             Text(t, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                             Text("$v", style = MaterialTheme.typography.bodySmall, color = pal.high, fontWeight = FontWeight.SemiBold)
@@ -424,7 +446,7 @@ internal fun ScoreCardView(b: PrivacyScore.Breakdown?, waitingTitle: String = "S
 }
 
 @Composable
-internal fun Gauge(score: Int?) {
+internal fun Gauge(score: Int?, spinning: Boolean = true) {
     val pal = LocalPalette.current
     val anim = remember { Animatable(0f) }
     LaunchedEffect(score) { if (score != null) anim.animateTo(score / 100f, tween(1200, easing = FastOutSlowInEasing)) }
@@ -437,28 +459,37 @@ internal fun Gauge(score: Int?) {
             drawArc(track, 135f, 270f, false, Offset(sw / 2, sw / 2), Size(d, d), style = Stroke(sw, cap = StrokeCap.Round))
             drawArc(Brush.sweepGradient(listOf(col.copy(alpha = 0.55f), col, col.copy(alpha = 0.55f))), 135f, 270f * anim.value, false, Offset(sw / 2, sw / 2), Size(d, d), style = Stroke(sw, cap = StrokeCap.Round))
         }
-        if (score == null) CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp, color = pal.accent)
+        if (score == null) { if (spinning) CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp, color = pal.accent) else Text("–", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = col) }
         else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${(anim.value * 100).toInt()}", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = col)
+            // Rounded while moving, and the exact score once it settles.
+            Text("${if (anim.isRunning) kotlin.math.round(anim.value * 100).toInt() else score}", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = col)
             Text("/ 100", fontSize = 11.sp, color = pal.muted)
         }
     }
 }
 
 @Composable
-private fun SdkCard(scan: SdkScan?, ads: Boolean) = SdkCardView(scan?.let { if (ads) it.ads else it.trackers }, ads, editTip = true)
+private fun SdkCard(scan: SdkScan?, ads: Boolean) = SdkCardView(scan?.let { if (ads) it.ads else it.trackers }, ads, editTip = true,
+    unknown = if (scan != null && !scan.complete) "The code check didn't finish, so kits in the unread code wouldn't be listed here." else null)
 
 /** Advertising kits or trackers. A hit with 0 classes came from an Exodus Privacy report rather than our own scan. */
 @Composable
-internal fun SdkCardView(hits: List<SdkHit>?, ads: Boolean, editTip: Boolean) {
+internal fun SdkCardView(hits: List<SdkHit>?, ads: Boolean, editTip: Boolean, unknown: String? = null) {
     val pal = LocalPalette.current
     val colour = if (ads) pal.high else pal.medium
     Card {
         SectionTitle(if (ads) "Advertising kits" else "Trackers", if (ads) Hints.ads else Hints.trackers, if (ads) Icons.Rounded.Campaign else Icons.Rounded.Radar,
-            trailing = { if (hits != null) Pill(hits.size.toString(), if (hits.isEmpty()) pal.ok else colour) })
+            trailing = { if (hits != null && (unknown == null || hits.isNotEmpty())) Pill(hits.size.toString(), if (hits.isEmpty()) pal.ok else colour) })
         Spacer(Modifier.height(8.dp))
+        // No green "none found" unless the code was actually checked.
+        if (unknown != null) Row(Modifier.padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Info, null, tint = pal.muted, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(unknown, style = MaterialTheme.typography.bodyMedium, color = pal.muted)
+        }
         when {
             hits == null -> repeat(2) { Shimmer(Modifier.fillMaxWidth().height(44.dp).padding(vertical = 4.dp).clip(RoundedCornerShape(12.dp))) }
+            hits.isEmpty() && unknown != null -> Unit
             hits.isEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.CheckCircle, null, tint = pal.ok, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -625,9 +656,11 @@ private fun SignatureCard(r: XrayReport) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (s.verified) Icons.Rounded.Verified else Icons.Rounded.Warning, null, tint = if (s.verified) pal.ok else pal.high, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (s.verified) "Signature is intact — the file hasn't been changed since it was signed." else "Signature check failed — this file may have been modified.",
+                    Text(if (s.verified) (if (s.parts.size > 1) "Every part is intact and signed by the same key." else "Signature is intact — the file hasn't been changed since it was signed.")
+                        else if (s.parts.size > 1) "Signature check failed for part of this app — see below." else "Signature check failed — this file may have been modified.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (s.parts.size > 1) Text("Checked all ${s.parts.size} files: " + s.parts.joinToString { (if (it.ok) "✓ " else "✗ ") + it.name }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                 s.problems.forEach { Text(it, style = MaterialTheme.typography.labelSmall, color = pal.high) }
             }
             checking -> Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -636,14 +669,14 @@ private fun SignatureCard(r: XrayReport) {
                 Text("Checking the whole file — large apps take a few seconds…", style = MaterialTheme.typography.bodySmall, color = pal.muted)
             }
             else -> Column {
-                Text("Reads the whole file to confirm which signing methods were used.", style = MaterialTheme.typography.bodySmall, color = pal.muted)
+                Text(if (r.entry.apkPaths.size > 1) "Reads all ${r.entry.apkPaths.size} files of this app to confirm they're intact and signed by the same key." else "Reads the whole file to confirm which signing methods were used.", style = MaterialTheme.typography.bodySmall, color = pal.muted)
                 Text(
                     "Check now", color = pal.accent, style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(50)).background(pal.accent.copy(alpha = 0.12f))
                         .clickable {
                             checking = true
                             scope.launch {
-                                runCatching { app.xray.schemes(r.entry.apkPaths.first()) }
+                                runCatching { app.xray.schemes(r.entry.apkPaths) }
                                     .onSuccess { schemes = it }.onFailure { schemeError = it.message ?: "Check failed" }
                                 checking = false
                             }
@@ -692,6 +725,7 @@ private fun ComponentsCard(r: XrayReport) {
         ComponentType.entries.forEach { t ->
             val list = r.components.filter { it.type == t }
             val exposed = list.count { it.openToOtherApps }
+            val off = list.count { !it.enabled }
             Column {
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = list.isNotEmpty()) { open = if (open == t) null else t }.padding(vertical = 10.dp, horizontal = 4.dp),
@@ -699,20 +733,24 @@ private fun ComponentsCard(r: XrayReport) {
                 ) {
                     Text(t.label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                     if (exposed > 0) { Pill("$exposed open", if (t == ComponentType.ACTIVITY) pal.low else pal.medium); Spacer(Modifier.width(6.dp)) }
+                    if (off > 0) { Pill("$off off", pal.muted); Spacer(Modifier.width(6.dp)) }
                     Pill("${list.size}", pal.muted)
                     if (list.isNotEmpty()) Icon(if (open == t) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = pal.muted)
                 }
                 AnimatedVisibility(open == t, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                     Column(Modifier.padding(start = 4.dp, bottom = 6.dp)) {
-                        list.take(150).forEach { c ->
+                        // Every open part is always listed (first); closed ones fill the rest up to 150.
+                        val ordered = list.sortedByDescending { it.openToOtherApps }
+                        val shownParts = ordered.take(maxOf(150, list.count { it.openToOtherApps }))
+                        shownParts.forEach { c ->
                             Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(6.dp).background(if (c.openToOtherApps) pal.medium else pal.muted.copy(alpha = 0.4f), CircleShape))
                                 Spacer(Modifier.width(8.dp))
-                                Text(c.name.removePrefix(r.entry.packageName), fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+                                Text(c.name.removePrefix(r.entry.packageName) + when { !c.enabled -> "  (off)"; c.type == ComponentType.PROVIDER && c.openToOtherApps -> "  (${c.access})"; else -> "" }, fontFamily = FontFamily.Monospace, fontSize = 11.sp,
                                     color = if (c.enabled) MaterialTheme.colorScheme.onSurface else pal.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        if (list.size > 150) Text("+ ${list.size - 150} more", fontSize = 11.sp, color = pal.muted)
+                        if (list.size > shownParts.size) Text("+ ${list.size - shownParts.size} more, none of them open to other apps", fontSize = 11.sp, color = pal.muted)
                     }
                 }
             }

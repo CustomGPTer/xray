@@ -70,7 +70,8 @@ class SdkScanner(ctx: Context) {
     suspend fun scan(key: String, stamp: Long, apks: List<File>): SdkScan {
         cached(key, stamp)?.let { return it }
         val result = SdkScanEngine.scan(apks)
-        if (result.error == null) mutex.withLock { val m = load(); m[key] = CachedScan(stamp, result, null); save(m) }
+        // Only a finished check is remembered; an unfinished one is tried again next time.
+        if (result.complete) mutex.withLock { val m = load(); m[key] = CachedScan(stamp, result, null); save(m) }
         return result
     }
 

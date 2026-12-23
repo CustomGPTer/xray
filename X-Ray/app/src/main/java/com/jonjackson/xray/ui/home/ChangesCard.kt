@@ -98,7 +98,9 @@ fun AlertsOffer(modifier: Modifier = Modifier) {
     val pal = LocalPalette.current
     val scope = rememberCoroutineScope()
     var allowed by remember { mutableStateOf(Alerts.allowed(ctx)) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> allowed = ok; if (!ok) scope.launch { app.settings.dismissHint("offer_alerts") } }
+    val resumed = (ctx as? com.jonjackson.xray.MainActivity)?.resumed?.value ?: 0
+    androidx.compose.runtime.LaunchedEffect(resumed) { allowed = Alerts.allowed(ctx) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> allowed = Alerts.allowed(ctx); if (!ok) scope.launch { app.settings.dismissHint("offer_alerts") } }
     if (allowed || Build.VERSION.SDK_INT < 33 || "offer_alerts" in settings.dismissedHints) return
     GlassCard(modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -56,7 +56,8 @@ class PackStore(private val ctx: Context, private val base: String = BASE) {
 
     suspend fun loadLocal() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            runCatching { readIndex()?.let { apply(it) } }
+            // A stored pack with a missing or damaged file is noted, and the next update repairs it.
+            runCatching { readIndex()?.let { apply(it) } }.onFailure { _status.value = _status.value.copy(error = "Some pack files are missing. They'll be downloaded again at the next update.") }
             _status.value = _status.value.copy(checkedAt = prefs.getLong("checked", 0))
         }
         ready.complete(Unit)
@@ -75,44 +76,69 @@ class PackStore(private val ctx: Context, private val base: String = BASE) {
 
     private fun fileOf(o: JSONObject) = File(dir, o.getString("file"))
 
-    /** Downloads today's pack if it's newer. Returns true when something new was installed. */
-    suspend fun update(): Boolean = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            _status.value = _status.value.copy(updating = true, error = null)
-            try {
-                val idxBytes = get("index.json")
-                val sig = String(get("index.sig"))
-                if (!PackVerifier.verify(idxBytes, sig)) throw PackException("The update wasn't signed by torusapps.com, so it was ignored.")
-                val idx = JSONObject(String(idxBytes))
-                val current = readIndex()
-                if (current != null && current.optString("generated") >= idx.getString("generated")) {
+    /** Set from the Offline setting: while true, nothing is downloaded, even part-way through an update. */
+    @Volatile var offline: Boolean = false
+
+    /** Runs after every update that installed something new, whatever started it (daily, first run or "Update now"). */
+    @Volatile var onInstalled: (suspend () -> Unit)? = null
+
+    private fun valid(f: JSONObject): Boolean = runCatching {
+        val t = fileOf(f); t.exists() && t.length() == f.getLong("size") && PackVerifier.sha256(t.readBytes()) == f.getString("sha256")
+    }.getOrDefault(false)
+
+    /** Downloads today's pack if it's newer, and repairs any missing or damaged local file. Returns true when something was installed. */
+    suspend fun update(): Boolean {
+        val installed = withContext(Dispatchers.IO) {
+            mutex.withLock {
+                _status.value = _status.value.copy(updating = true, error = null)
+                try {
+                    if (offline) throw PackException("Offline mode is on, so nothing was downloaded.")
+                    val idxBytes = get("index.json")
+                    val sig = String(get("index.sig"))
+                    if (!PackVerifier.verify(idxBytes, sig)) throw PackException("The update wasn't signed by torusapps.com, so it was ignored.")
+                    val idx = JSONObject(String(idxBytes))
+                    val current = readIndex()
+                    // An older or same pack is only skipped when every file it needs is still here and intact.
+                    if (current != null && current.optString("generated") >= idx.getString("generated") && needed(current).all(::valid)) {
+                        prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
+                        _status.value = _status.value.copy(updating = false, checkedAt = System.currentTimeMillis())
+                        return@withLock false
+                    }
+                    val use = if (current != null && current.optString("generated") > idx.getString("generated")) current else idx
+                    val useBytes = if (use === idx) idxBytes else File(dir, "index.json").readBytes()
+                    val useSig = if (use === idx) sig else File(dir, "index.sig").readText()
+                    val files = needed(use)
+                    for (f in files) {
+                        if (valid(f)) continue
+                        if (offline) throw PackException("Offline mode was turned on, so the update was stopped.")
+                        val target = fileOf(f)
+                        val b = get(f.getString("file"))
+                        if (b.size.toLong() != f.getLong("size") || PackVerifier.sha256(b) != f.getString("sha256")) throw PackException("A pack file didn't match its checksum, so the update was stopped.")
+                        target.parentFile?.mkdirs()
+                        File(target.path + ".tmp").apply { writeBytes(b); if (!renameTo(target)) { target.writeBytes(b); delete() } }
+                    }
+                    File(dir, "index.json.tmp").apply { writeBytes(useBytes); renameTo(File(dir, "index.json")) }
+                    File(dir, "index.sig.tmp").apply { writeText(useSig); renameTo(File(dir, "index.sig")) }
+                    val keep = files.map { it.getString("file") }.toSet()
+                    for (sub in listOf("c", "i", "k", "l", "n")) File(dir, sub).listFiles()?.forEach { if ("$sub/${it.name}" !in keep) it.delete() }
+                    File(dir, "logos/.from").delete()  // logos are re-unpacked from the file now on disk
+                    apply(use)
                     prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
                     _status.value = _status.value.copy(updating = false, checkedAt = System.currentTimeMillis())
-                    return@withContext false
+                    generation.value = generation.value + 1
+                    true
+                } catch (t: Throwable) {
+                    _status.value = _status.value.copy(updating = false, error = (t as? PackException)?.message ?: "Couldn't reach torusapps.com. It will try again later.")
+                    false
                 }
-                val files = needed(idx)
-                for (f in files) {
-                    val target = fileOf(f)
-                    if (target.exists() && target.length() == f.getLong("size") && PackVerifier.sha256(target.readBytes()) == f.getString("sha256")) continue
-                    val b = get(f.getString("file"))
-                    if (b.size.toLong() != f.getLong("size") || PackVerifier.sha256(b) != f.getString("sha256")) throw PackException("A pack file didn't match its checksum, so the update was stopped.")
-                    target.parentFile?.mkdirs()
-                    File(target.path + ".tmp").apply { writeBytes(b); renameTo(target) }
-                }
-                File(dir, "index.json.tmp").apply { writeBytes(idxBytes); renameTo(File(dir, "index.json")) }
-                File(dir, "index.sig.tmp").apply { writeText(sig); renameTo(File(dir, "index.sig")) }
-                val keep = files.map { it.getString("file") }.toSet()
-                for (sub in listOf("c", "i", "k", "l", "n")) File(dir, sub).listFiles()?.forEach { if ("$sub/${it.name}" !in keep) it.delete() }
-                apply(idx)
-                prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
-                _status.value = _status.value.copy(updating = false, checkedAt = System.currentTimeMillis())
-                true
-            } catch (t: Throwable) {
-                _status.value = _status.value.copy(updating = false, error = (t as? PackException)?.message ?: "Couldn't reach torusapps.com. It will try again later.")
-                false
             }
         }
+        if (installed) runCatching { onInstalled?.invoke() }
+        return installed
     }
+
+    /** Goes up each time new pack files are installed, so cached catalogue data is reloaded. */
+    val generation = MutableStateFlow(0)
 
     private fun needed(idx: JSONObject): List<JSONObject> = buildList {
         for (k in listOf("sigs", "logos", "names")) idx.optJSONObject(k)?.let(::add)

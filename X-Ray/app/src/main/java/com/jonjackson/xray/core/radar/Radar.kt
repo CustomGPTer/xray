@@ -82,6 +82,7 @@ class Radar(private val app: XrayApp) {
             if (prev != null && prev.update == e.lastUpdate) { now[e.packageName] = prev; continue }
             val snap = runCatching {
                 val scan = app.scanner.scan(e.packageName, e.lastUpdate, e.apkPaths.map(::File))
+                require(scan.complete) { "Code check didn't finish" }  // no score or "no kits" from a partial read
                 val r = app.xray.analyseInstalled(e.packageName)
                 val score = PrivacyScore.compute(r, scan).score
                 app.scanner.putScore(e.packageName, e.lastUpdate, score)

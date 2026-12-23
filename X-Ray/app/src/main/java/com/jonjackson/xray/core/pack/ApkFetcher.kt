@@ -21,6 +21,7 @@ import kotlin.coroutines.coroutineContext
  */
 class ApkFetcher(private val ctx: Context, private val files: ApkFiles) {
     class FetchException(msg: String) : Exception(msg)
+    private companion object { const val LIMIT = 900L * 1024 * 1024 }
 
     fun sourceFor(pkg: String, fdroidVc: Long?): Pair<String, String> =
         if (fdroidVc != null) "F-Droid" to "https://f-droid.org/repo/${pkg}_$fdroidVc.apk"
@@ -44,7 +45,12 @@ class ApkFetcher(private val ctx: Context, private val files: ApkFiles) {
         val type = c.contentType ?: ""
         if (type.contains("html")) { c.disconnect(); throw FetchException("$store asked for a browser check, so X-Ray couldn't fetch it.") }
         val total = c.contentLengthLong
-        if (total > 900L * 1024 * 1024) { c.disconnect(); throw FetchException("This app is over 900 MB, too big to fetch here.") }
+        if (total > LIMIT) { c.disconnect(); throw FetchException("This app is over 900 MB, too big to fetch here.") }
+        val free = android.os.StatFs(ctx.cacheDir.path).availableBytes
+        if (total > 0 && free < total * 2 + 50L * 1024 * 1024) { c.disconnect(); throw FetchException("Not enough free space on this phone to fetch and check this app.") }
+        // Cancelling closes the connection at once, even in the middle of a stalled read.
+        val stop = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { if (it != null) runCatching { c.disconnect() } }
+        var ok = false
         try {
             c.inputStream.use { ins ->
                 tmp.outputStream().use { out ->
@@ -52,11 +58,19 @@ class ApkFetcher(private val ctx: Context, private val files: ApkFiles) {
                     while (true) {
                         coroutineContext.ensureActive()
                         val n = ins.read(buf); if (n < 0) break
-                        out.write(buf, 0, n); done += n; onProgress(done, total)
+                        out.write(buf, 0, n); done += n
+                        // The limit holds even when the server didn't say how big the file is.
+                        if (done > LIMIT) throw FetchException("This app is over 900 MB, too big to fetch here.")
+                        onProgress(done, total)
                     }
                 }
             }
-        } finally { c.disconnect() }
+            coroutineContext.ensureActive()
+            ok = true
+        } finally {
+            stop?.dispose(); c.disconnect()
+            if (!ok) tmp.delete()  // no partial download is left behind
+        }
         val name = c.getHeaderField("Content-Disposition")?.let { Regex("filename=\"?([^\";]+)").find(it)?.groupValues?.get(1) } ?: "$pkg.apk"
         try { files.importDownloaded(tmp, name) } catch (t: Throwable) { tmp.delete(); throw FetchException(t.message ?: "That download wasn't an app.") }
     }

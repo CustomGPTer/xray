@@ -443,6 +443,8 @@ async function main() {
       if (c.open) e.o = c.open;
       if (c.failed?.length) e.f = c.failed;
       if (c.af?.length) e.af = c.af;
+      // An F-Droid listing has had no code check: its kits are unknown, not zero, and its score covers permissions only.
+      if (c.src === "fdroid") { e.ku = 1; delete e.ad; delete e.tk; }
     }
     if (s.play?.ds) e.ds = s.play.ds;
     if (s.exo && !s.exo.none && c?.src !== "exodus") e.ex = 1; // Exodus has a report too
